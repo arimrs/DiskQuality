@@ -1,5 +1,25 @@
 # Changelog / 更新日志
 
+## v1.1.0 (2026.12.13)
+
+### English
+
+- Made the 10-minute adaptive disk budget the default. Write-first fio jobs use `--fallocate=none` to avoid preallocation stalls. The 64 MiB speed probe uses incompressible data, and calibrated estimates, live ETA, actual runtime, and per-phase timings appear in reports.
+- Added Hybrid (SSD+HDD) and cache-tier detection, an unmounted disk inventory, and an opt-in temporary mount flow for formatted Linux volumes. Enter and `-y` keep the default writable target. Hybrid targets use a dedicated overselling baseline.
+- Added Non-Root / Box mode, writable target selection, free-space-based workload limits, and Python fallbacks for fio, ioping, `/proc/diskstats`, and HTTP fetches. System telemetry reads Linux RAM and swap directly and supports ARM and RISC-V CPU reporting.
+- Added NAT, public IPv4, dual-stack, and IPv6-only detection. Regional RTT probes resolve DNS before timing TCP handshakes, and bulk downloads can fall back to Cloudflare. IP quality preserves a single IP-family lock, validates DNSBL return codes, dampens risk outliers, and distinguishes allowed, restricted, and denied access for Reddit and other platforms.
+- Cross-checks virtual `ROTA=1` against measured direct I/O and labels buffered results. Fixed ioping synchronous writes with `-Y` and iostat device selection on LVM and MD RAID. Geekbench 6.7.2 is the default CPU benchmark.
+- Refreshed Telemetry Studio, terminal, and SVG reports with runtime and topology fields, retaining support for older reports. The native server accepts `DQ_HOST` and `DQ_PORT`.
+
+### 简体中文
+
+- 自适应磁盘测评默认预算改为 10 分钟。 fio 优先顺序写并使用 `--fallocate=none` 避免预分配阻塞。64 MiB 预测速使用不可压缩数据，报告展示校准后的预计耗时、实时 ETA、实际耗时与各阶段用时。
+- 支持 Hybrid (SSD+HDD) 和分层缓存识别，列出未挂载磁盘。已格式化的 Linux 卷可按需临时挂载，回车或 `-y` 保留默认可写路径。混合缓存目标采用独立超售基准。
+- 新增非 Root / 共享主机模式、自动可写路径选择、按可用空间限制压测规模，以及 fio、ioping、`/proc/diskstats` 和 HTTP 请求的 Python 方案。直接读取 Linux 内存与交换分区信息，并增强 ARM 和 RISC-V CPU 识别。
+- 识别 NAT、公网 IPv4、双栈与 IPv6-Only。区域 RTT 在 TCP 握手计时前完成 DNS 解析，大文件测速支持回退至 Cloudflare。IP 质量锁定同一地址族、校验 DNSBL 返回码、降低离群风险分的权重，并用可用、受限、拒绝三态展示 Reddit 等平台的访问情况。
+- 根据实测 Direct I/O 校验虚拟磁盘的 `ROTA=1`，并显式标注缓冲 I/O。修复 ioping 同步写的 `-Y` 参数与 LVM / MD RAID 的 iostat 设备选择。CPU 跑分默认使用 Geekbench 6.7.2。
+- 更新 Telemetry Studio、终端和 SVG 报告，展示耗时与拓扑信息并兼容旧报告。原生服务支持 `DQ_HOST` 和 `DQ_PORT`。
+
 ## v1.0.9 (2026.11.27)
 
 ### English

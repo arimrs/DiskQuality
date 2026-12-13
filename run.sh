@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# DiskQuality v1.0.9 — Bilingual PT / Storage / Backup VPS Objective Benchmark
+# DiskQuality v1.1.0 — Bilingual PT / Storage / Backup VPS Objective Benchmark
 # ==============================================================================
 set -euo pipefail
 
 SITE_URL="${DQ_SITE_URL:-https://test.sakurado.top}"
-SCRIPT_VERSION="v1.0.9"
-SCRIPT_UPDATED="2026.11.27"
+SCRIPT_VERSION="v1.1.0"
+SCRIPT_UPDATED="2026.12.13"
 YELLOW='\033[1;33m'
 GREEN='\033[1;32m'
 CYAN='\033[1;36m'
@@ -14,7 +14,11 @@ RED='\033[1;31m'
 RESET='\033[0m'
 
 TARGET_DIR="/"
-MINUTES="20"
+EXPLICIT_TARGET=0
+SKIP_MOUNT_PROMPT=0
+IS_ROOT=0
+if (( EUID == 0 )); then IS_ROOT=1; fi
+MINUTES="10"
 AUTO_YES="0"
 LANG_CODE=""
 PROFILE_MODE="auto"
@@ -23,10 +27,11 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         -y|--yes) AUTO_YES="1"; shift ;;
         -m|--minutes) MINUTES="$2"; shift 2 ;;
-        -d|--dir) TARGET_DIR="$2"; shift 2 ;;
+        -d|--dir) TARGET_DIR="$2"; EXPLICIT_TARGET=1; shift 2 ;;
+        --skip-mount-prompt) SKIP_MOUNT_PROMPT=1; shift ;;
         -l|--lang) LANG_CODE="$2"; shift 2 ;;
         -p|--profile) PROFILE_MODE="$2"; shift 2 ;;
-        --gb|--geekbench) GB_CLI="$2"; shift 2 ;;
+        -gb|--gb|--geekbench) GB_CLI="$2"; shift 2 ;;
         -h|--help)
             cat << 'HELP'
 DiskQuality Usage:
@@ -34,11 +39,12 @@ DiskQuality Usage:
 
 Options:
   -l, --lang <zh|en>                         Language (zh or en)
-  -d, --dir <path>                           Target mount directory (default: /)
-  -m, --minutes <N>                          Total time budget in minutes (default: 20)
+  -d, --dir <path>                           Target directory (root: /, non-root: HOME, PWD, /tmp)
+  -m, --minutes <N>                          Total time budget in minutes (default: 10)
   -p, --profile <auto|dedicated|vds|vps|container>  Server architecture scheduling profile (default: auto)
-  --gb <gb5|gb6|skip>                        CPU benchmark mode (default: gb5)
+  --gb, --geekbench <gb5|gb6|skip>           CPU benchmark mode (default: gb6)
   -y, --yes                                  Non-interactive mode (accept defaults)
+  --skip-mount-prompt                        Discover storage and keep the default target
 HELP
             exit 0
             ;;
@@ -46,15 +52,63 @@ HELP
     esac
 done
 
-WORK_DIR="${TARGET_DIR%/}/.diskquality_work"
-TMP_CORE="/tmp/diskquality_core_$$.py"
+if ! command -v python3 >/dev/null 2>&1; then
+    echo "Python 3 is required / 需要 Python 3。" >&2
+    exit 1
+fi
+
+RUN_TMP=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="diskquality_", dir="/tmp"))')
+TMP_CORE="$RUN_TMP/core.py"
+WORK_DIR=""
+WORK_PATTERN=""
+TEMP_MOUNT_DIR=""
+BENCH_PID=""
+
+fetch_url() {
+    local url="$1" timeout="$2" dest="$3"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSLm "$timeout" "$url" -o "$dest" && return 0
+    fi
+    if command -v wget >/dev/null 2>&1; then
+        wget -q -T "$timeout" -t 1 -O "$dest" "$url" && return 0
+    fi
+    python3 -c '
+import shutil, sys, urllib.request
+with urllib.request.urlopen(sys.argv[1], timeout=float(sys.argv[2])) as response, open(sys.argv[3], "wb") as file:
+    shutil.copyfileobj(response, file)
+' "$url" "$timeout" "$dest"
+}
+
+release_temporary_mount() {
+    [[ -n "$TEMP_MOUNT_DIR" ]] || return 0
+    sync 2>/dev/null || true
+    umount "$TEMP_MOUNT_DIR" 2>/dev/null || true
+    if rmdir "$TEMP_MOUNT_DIR" 2>/dev/null; then
+        TEMP_MOUNT_DIR=""
+    else
+        printf 'Temporary mount cleanup failed / 临时挂载清理失败 · %s\n' "$TEMP_MOUNT_DIR" >&2
+        return 1
+    fi
+}
 
 cleanup_env() {
     local code=$?
-    pkill -9 -f "$WORK_DIR" 2>/dev/null || true
-    rm -f "$TMP_CORE" 2>/dev/null || true
-    rm -rf "$WORK_DIR" 2>/dev/null || true
-    sync 2>/dev/null || true
+    trap '' INT TERM HUP
+    if [[ -n "$BENCH_PID" ]]; then
+        kill -TERM "$BENCH_PID" 2>/dev/null || true
+        wait "$BENCH_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$WORK_PATTERN" ]]; then
+        pkill -u "$(id -u)" -9 -f "$WORK_PATTERN" 2>/dev/null || true
+    fi
+    if [[ -n "$WORK_DIR" ]] && ! rm -rf -- "$WORK_DIR" 2>/dev/null; then
+        printf 'Workspace cleanup failed / 测试目录清理失败 · %s\n' "$WORK_DIR" >&2
+        if [[ $code -eq 0 ]]; then code=1; fi
+    fi
+    if ! release_temporary_mount && [[ $code -eq 0 ]]; then
+        code=1
+    fi
+    rm -rf -- "$RUN_TMP" 2>/dev/null || true
     if [[ $code -eq 130 || $code -eq 143 ]]; then
         if [[ "${LANG_CODE:-zh}" == "en" ]]; then
             echo -e "\n${YELLOW}[Abort Cleanup] Cleaned up ${WORK_DIR} and temporary scripts safely (´• ω •\`)${RESET}" >&2
@@ -62,21 +116,24 @@ cleanup_env() {
             echo -e "\n${YELLOW}[中断清理] 已彻底清理临时路径 ${WORK_DIR} 与临时脚本文件 (´• ω •\`)${RESET}" >&2
         fi
     fi
+    trap - EXIT
+    exit "$code"
 }
 trap cleanup_env EXIT
-trap 'cleanup_env; exit 130' INT TERM HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 read_tty() {
     local prompt="$1"
-    local ans=""
+    REPLY_INPUT=""
     if (true </dev/tty) 2>/dev/null; then
         printf "${YELLOW}%s${RESET}" "$prompt" > /dev/tty
-        IFS= read -r ans < /dev/tty || ans=""
+        IFS= read -r REPLY_INPUT < /dev/tty || REPLY_INPUT=""
     else
         printf "${YELLOW}%s${RESET}" "$prompt" >&2
-        IFS= read -r ans || ans=""
+        IFS= read -r REPLY_INPUT || REPLY_INPUT=""
     fi
-    echo "$ans"
 }
 
 frame_open() {
@@ -109,7 +166,8 @@ if [[ -z "$LANG_CODE" ]]; then
     if [[ "$AUTO_YES" == "1" ]]; then
         LANG_CODE="zh"
     else
-        LANG_ANS=$(read_tty "Select Language / 选择语言 [1=简体中文 (默认), 2=English]: ")
+        read_tty "Select Language / 选择语言 [1=简体中文 (默认), 2=English]: "
+        LANG_ANS="$REPLY_INPUT"
         if [[ "$LANG_ANS" == "2" || "$LANG_ANS" =~ ^[Ee][Nn]$ ]]; then
             LANG_CODE="en"
         else
@@ -134,7 +192,10 @@ fi
 TPE_TIME=$(TZ='Asia/Taipei' date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || date -u '+%Y-%m-%d %H:%M:%S')
 TOTAL_RUNS="—"
 TODAY_RUNS="—"
-STATS_JSON=$(curl -fsSLm 3 "${SITE_URL}/api/v1/stats?hit=1" 2>/dev/null || true)
+STATS_JSON=""
+if fetch_url "${SITE_URL}/api/v1/stats?hit=1" 3 "$RUN_TMP/stats.json" 2>/dev/null; then
+    STATS_JSON=$(<"$RUN_TMP/stats.json")
+fi
 if [[ -n "$STATS_JSON" ]]; then
     _t=$(printf '%s' "$STATS_JSON" | sed -n 's/.*"taipei_time"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
     _tot=$(printf '%s' "$STATS_JSON" | sed -n 's/.*"total_runs"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p')
@@ -169,49 +230,33 @@ else
 fi
 echo ""
 
-# 2. Pre-flight Path Check & Thorough Pre-Test Environment Cleanup
-if [[ ! -d "$TARGET_DIR" || ! -w "$TARGET_DIR" ]]; then
-    [[ "$LANG_CODE" == "en" ]] && echo -e "${RED}[Error] Target directory not writable: ${TARGET_DIR} (；′⌒\`)${RESET}" || echo -e "${RED}[错误] 目标测评路径不可访问或不可写：${TARGET_DIR} (；′⌒\`)${RESET}"
+# Resolve a writable target before any package installation.
+TARGET_ARGS=()
+if [[ "$EXPLICIT_TARGET" == 1 ]]; then TARGET_ARGS=(--target "$TARGET_DIR"); fi
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" ]]; then SCRIPT_DIR=$(dirname -- "${BASH_SOURCE[0]}"); fi
+if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/disk_bench_core.py" ]]; then
+    cp "$SCRIPT_DIR/disk_bench_core.py" "$TMP_CORE"
+elif ! fetch_url "${SITE_URL}/core.py" 45 "$TMP_CORE"; then
+    echo "Could not fetch the DiskQuality engine / 无法下载 DiskQuality 引擎。" >&2
     exit 1
 fi
-
-if [[ "$LANG_CODE" == "en" ]]; then
-    echo -e "${CYAN}[Cleanup] Sweeping stale temporary files before benchmark...${RESET}"
-else
-    echo -e "${CYAN}[环境清理] 正在彻底清理测试前残留临时文件...${RESET}"
-fi
-rm -rf "$WORK_DIR" 2>/dev/null || true
-find /tmp -maxdepth 1 -name 'diskquality_core_*.py' ! -name "diskquality_core_$$.py" -delete 2>/dev/null || true
-sync 2>/dev/null || true
-
-# 3. Pre-Test Disk Usage Scan (Abort if > 65% used)
-USED_PCT=$(df -Pk "$TARGET_DIR" | awk 'NR==2 { if ($2 > 0) printf "%.1f", ($3 * 100.0) / $2; else print "0.0" }')
-IS_OVER=$(awk -v u="$USED_PCT" 'BEGIN { print (u > 65.0) ? 1 : 0 }')
-if [[ "$IS_OVER" == "1" ]]; then
-    if [[ "$LANG_CODE" == "en" ]]; then
-        echo -e "${RED}[Abort] Disk usage is ${USED_PCT}% (> 65%). Insufficient disk space, benchmark automatically cancelled.${RESET}"
-    else
-        echo -e "${RED}[终止] 当前硬盘占用 ${USED_PCT}% (> 65%)，硬盘空间不足，已自动取消运行${RESET}"
-    fi
-    exit 1
-else
-    if [[ "$LANG_CODE" == "en" ]]; then
-        echo -e "${GREEN}[✔] Disk pre-scan passed (used ${USED_PCT}% ≤ 65%)${RESET}"
-    else
-        echo -e "${GREEN}[✔] 硬盘空间预检通过（当前占用 ${USED_PCT}% ≤ 65%）${RESET}"
-    fi
-fi
+TARGET_DIR=$(python3 "$TMP_CORE" --resolve-target "${TARGET_ARGS[@]}")
 
 # 4. Platform Detection & Pre-flight Dependency Check (Dedicated / VDS / KVM / LXC / OpenVZ / Multi-Arch)
 ARCH_NAME=$(uname -m 2>/dev/null || echo "unknown")
-VIRT_RAW=$(systemd-detect-virt 2>/dev/null || echo "unknown")
-IS_CONTAINER="0"
+VIRT_RAW=$(systemd-detect-virt 2>/dev/null || true)
+[[ -z "$VIRT_RAW" ]] && VIRT_RAW="unknown"
+VIRT_RAW="${VIRT_RAW%%$'\n'*}"
+EST_PROFILE="$PROFILE_MODE"
 if [[ -f /.dockerenv ]] || [[ -d /proc/vz && ! -d /proc/bc ]] || [[ "$VIRT_RAW" =~ ^(lxc|openvz|docker|podman|systemd-nspawn|wsl)$ ]]; then
-    IS_CONTAINER="1"
+    [[ "$EST_PROFILE" == "auto" ]] && EST_PROFILE="container"
     PLAT_TAG="CONTAINER (${VIRT_RAW}/${ARCH_NAME})"
-elif [[ "$VIRT_RAW" == "none" ]] && ! grep -q ' hypervisor' /proc/cpuinfo 2>/dev/null; then
+elif [[ "$VIRT_RAW" =~ ^(none|unknown)$ ]] && ! grep -q ' hypervisor' /proc/cpuinfo 2>/dev/null; then
+    [[ "$EST_PROFILE" == "auto" ]] && EST_PROFILE="dedicated"
     PLAT_TAG="DEDICATED (Bare-Metal/${ARCH_NAME})"
 else
+    [[ "$EST_PROFILE" == "auto" ]] && EST_PROFILE="vps"
     PLAT_TAG="VM (${VIRT_RAW}/${ARCH_NAME})"
 fi
 
@@ -222,188 +267,288 @@ check_dep() {
         MISSING_CMDS+=("$1"); MISSING_PKGS+=("$2")
     fi
 }
-check_dep "fio" "fio"; check_dep "ioping" "ioping"
-check_dep "python3" "python3"; check_dep "curl" "curl"
-if [[ "$IS_CONTAINER" == "0" ]]; then
-    check_dep "iostat" "sysstat"; check_dep "smartctl" "smartmontools"; check_dep "tune2fs" "e2fsprogs"
-fi
+check_dep "fio" "fio"
+check_dep "ioping" "ioping"
+check_dep "iostat" "sysstat"
+check_dep "smartctl" "smartmontools"
+check_dep "tune2fs" "e2fsprogs"
 
-if [[ ${#MISSING_CMDS[@]} -gt 0 ]]; then
-    if [[ "$LANG_CODE" == "en" ]]; then
-        echo -e "${RED}[Dependencies] Missing tools: ${MISSING_CMDS[*]} (packages: ${MISSING_PKGS[*]})${RESET}"
-        INSTALL_ANS=$( [[ "$AUTO_YES" == "1" ]] && echo "y" || read_tty "Allow automatic installation? (Declining exits cleanly) [y/N]: " )
-    else
-        echo -e "${RED}[依赖检查] 缺少必需工具：${MISSING_CMDS[*]}（安装包：${MISSING_PKGS[*]}）${RESET}"
-        INSTALL_ANS=$( [[ "$AUTO_YES" == "1" ]] && echo "y" || read_tty "是否同意自动安装上述缺失依赖？(不同意将自动退出脚本) [y/N]：" )
-    fi
-    if [[ ! "$INSTALL_ANS" =~ ^[Yy]$ ]]; then
-        [[ "$LANG_CODE" == "en" ]] && echo -e "${RED}[Exit] Installation declined. Exited safely.${RESET}" || echo -e "${RED}[退出] 用户未同意安装缺失依赖，脚本已安全退出。${RESET}"
-        exit 1
-    fi
+install_tools() {
+    local -a admin=("$@")
     if command -v apt-get >/dev/null 2>&1; then
-        export DEBIAN_FRONTEND=noninteractive
-        apt-get update -qq && apt-get install -y -qq "${MISSING_PKGS[@]}"
+        DEBIAN_FRONTEND=noninteractive "${admin[@]}" apt-get update -qq \
+            && DEBIAN_FRONTEND=noninteractive "${admin[@]}" apt-get install -y -qq "${MISSING_PKGS[@]}"
     elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y -q "${MISSING_PKGS[@]}"
+        "${admin[@]}" dnf install -y -q "${MISSING_PKGS[@]}"
     elif command -v yum >/dev/null 2>&1; then
-        yum install -y -q "${MISSING_PKGS[@]}"
+        "${admin[@]}" yum install -y -q "${MISSING_PKGS[@]}"
     elif command -v apk >/dev/null 2>&1; then
-        apk add --no-cache "${MISSING_PKGS[@]}"
+        "${admin[@]}" apk add --no-cache "${MISSING_PKGS[@]}"
     elif command -v pacman >/dev/null 2>&1; then
-        pacman -Sy --noconfirm "${MISSING_PKGS[@]}"
+        "${admin[@]}" pacman -S --needed --noconfirm "${MISSING_PKGS[@]}"
     elif command -v zypper >/dev/null 2>&1; then
-        zypper -n install "${MISSING_PKGS[@]}"
+        "${admin[@]}" zypper -n install -y "${MISSING_PKGS[@]}"
     else
-        echo -e "${RED}[Error] Unsupported package manager. Please install manually: ${MISSING_PKGS[*]}${RESET}"
-        exit 1
+        return 1
     fi
-else
-    [[ "$LANG_CODE" == "en" ]] && echo -e "${GREEN}[✔] Path & dependencies verified (${PLAT_TAG})${RESET}" || echo -e "${GREEN}[✔] 路径与全部测评依赖检查通过（${PLAT_TAG}）${RESET}"
+}
+
+ADMIN=()
+CAN_INSTALL="$IS_ROOT"
+if [[ "$IS_ROOT" == 0 ]]; then
+    echo "Non-Root / Box Mode · 非 Root / 共享主机模式"
+    if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        ADMIN=(sudo -n)
+        CAN_INSTALL=1
+    fi
+fi
+if (( ${#MISSING_CMDS[@]} )); then
+    echo "Optional tools missing / 缺少可选工具 · ${MISSING_CMDS[*]}"
+    if [[ "$CAN_INSTALL" == 1 ]]; then
+        INSTALL_ANS=y
+        if [[ "$AUTO_YES" == 0 ]]; then
+            read_tty "Install optional tools [y] or continue with built-in Python fallback (no install) [N / Enter] / 安装可选工具 [y] 或直接使用 Python [N/回车]: "
+            INSTALL_ANS="$REPLY_INPUT"
+        fi
+        if [[ "$INSTALL_ANS" =~ ^[Yy]$ ]] && install_tools "${ADMIN[@]}"; then
+            MISSING_CMDS=()
+        fi
+    fi
+    if (( ${#MISSING_CMDS[@]} )); then
+        echo "Continuing with available tools and built-in Python fallbacks / 使用现有工具和内置 Python 方案继续。"
+    fi
 fi
 echo ""
 
-# 5. Disk-Aware Time Estimation & 5 Merged Interactive Module Groups (Default 'y' / GB5)
-DISK_TOTAL_GB=$(df -Pk "$TARGET_DIR" 2>/dev/null | awk 'NR==2 { printf "%.1f", $2 / 1048576.0 }' || echo "50.0")
-DISK_AVAIL_GB=$(df -Pk "$TARGET_DIR" 2>/dev/null | awk 'NR==2 { printf "%.1f", $4 / 1048576.0 }' || echo "25.0")
-[[ -z "$DISK_TOTAL_GB" ]] && DISK_TOTAL_GB="50.0"
-[[ -z "$DISK_AVAIL_GB" ]] && DISK_AVAIL_GB="25.0"
-STRESS_EST_GB=$(awk -v t="$DISK_TOTAL_GB" -v a="$DISK_AVAIL_GB" 'BEGIN { r=t*0.5; c=a*0.8; g=(r<c?r:c); if(g>2000) g=2000; if(g<1) g=1; printf "%.1f", g }' || echo "10.0")
-DEV_SRC=$({ findmnt -n -o SOURCE "$TARGET_DIR" 2>/dev/null || df -P "$TARGET_DIR" 2>/dev/null | awk 'NR==2{print $1}'; } | sed 's/\[.*\]//' || true)
-BASE_DEV=$({ lsblk -no PKNAME "$DEV_SRC" 2>/dev/null || true; } | awk 'NR==1{print; exit}' || true)
-if [[ -z "$BASE_DEV" && "$DEV_SRC" == /dev/* ]]; then
-    BASE_DEV=$(basename "$DEV_SRC" | sed -E 's/^(nvme[0-9]+n[0-9]+|mmcblk[0-9]+|loop[0-9]+)p[0-9]+$/\1/; s/[0-9]+$//' || true)
-fi
-ROTA_VAL="0"
-if [[ -n "$BASE_DEV" && -r "/sys/block/${BASE_DEV}/queue/rotational" ]]; then
-    ROTA_VAL=$(cat "/sys/block/${BASE_DEV}/queue/rotational" 2>/dev/null || echo "0")
-fi
-if [[ "$ROTA_VAL" == "1" ]]; then
-    MEDIA_ZH="HDD/机械盘"; MEDIA_EN="HDD"
-else
-    MEDIA_ZH="SSD/NVMe"; MEDIA_EN="SSD/NVMe"
-fi
+# Read the benchmark engine's storage inventory before the speed probe.
+MEDIA_EN=""
+MEDIA_ZH=""
+if [[ "$EXPLICIT_TARGET" == 0 ]]; then
+    python3 "$TMP_CORE" --storage-inventory --target "$TARGET_DIR" > "$RUN_TMP/inventory.json"
+    python3 - "$RUN_TMP/inventory.json" > "$RUN_TMP/inventory.fields" <<'PYTHON'
+import json
+import sys
 
-# Quick 64MB pre-test write/read speed probe (100% pipefail-safe on KVM/ZFS/Btrfs/LXC/OpenVZ/BusyBox)
-mkdir -p "$WORK_DIR" 2>/dev/null || true
-PROBE_FILE="${WORK_DIR}/.speed_probe.bin"
-_parse_dd_mbs() {
-    python3 -c '
-import re, sys
-s = sys.stdin.read()
-m = re.search(r"([0-9.]+)\s*(GB|MB|kB|B)/s", s)
-if m:
-    v, u = float(m.group(1)), m.group(2)
-    if u == "GB": v *= 1024.0
-    elif u == "kB": v /= 1024.0
-    elif u == "B": v /= 1048576.0
-    print(f"{v:.1f}")
-' 2>/dev/null || true
-}
-PROBE_W_MBS=$({ dd if=/dev/zero of="$PROBE_FILE" bs=1M count=64 oflag=direct 2>&1 || true; } | _parse_dd_mbs || true)
-if [[ -z "$PROBE_W_MBS" ]]; then
-    PROBE_W_MBS=$({ dd if=/dev/zero of="$PROBE_FILE" bs=1M count=64 conv=fdatasync 2>&1 || true; } | _parse_dd_mbs || true)
-fi
-if [[ -z "$PROBE_W_MBS" ]]; then
-    PROBE_W_MBS=$({ dd if=/dev/zero of="$PROBE_FILE" bs=1M count=64 2>&1 || true; } | _parse_dd_mbs || true)
-fi
-PROBE_R_MBS=""
-if [[ -f "$PROBE_FILE" ]]; then
-    PROBE_R_MBS=$({ dd if="$PROBE_FILE" of=/dev/null bs=1M iflag=direct 2>&1 || true; } | _parse_dd_mbs || true)
-    if [[ -z "$PROBE_R_MBS" ]]; then
-        PROBE_R_MBS=$({ dd if="$PROBE_FILE" of=/dev/null bs=1M 2>&1 || true; } | _parse_dd_mbs || true)
+with open(sys.argv[1], encoding="utf-8") as file:
+    inventory = json.load(file)
+
+def emit(*values):
+    sys.stdout.buffer.write(("\0".join(str(value) for value in values) + "\0").encode())
+
+emit(int(bool(inventory["hybrid_detected"] or inventory["mounted_data_disks"] or inventory["unmounted_disks"])))
+for kind, disks in (("system", [inventory["target_disk"]]), ("data", inventory["mounted_data_disks"]),
+                    ("unmounted", inventory["unmounted_disks"])):
+    for disk in disks:
+        media = "Hybrid (SSD+HDD)" if disk["media"] == "Hybrid" else disk["media"]
+        emit(kind, disk["dev"], disk["mountpoint"], disk["fstype"], media, disk["size_gb"])
+PYTHON
+    DATA_PATHS=()
+    MOUNT_DEVS=()
+    MOUNT_FILESYSTEMS=()
+    UNMOUNTED_COUNT=0
+    {
+        IFS= read -r -d '' SHOW_INVENTORY
+        if [[ "$SHOW_INVENTORY" == 1 ]]; then
+            frame_open "Storage & Hybrid Disk Discovery" 31
+            frame_row "存储与混合磁盘发现" ""
+        fi
+        while IFS= read -r -d '' kind && IFS= read -r -d '' dev && IFS= read -r -d '' mountpoint \
+              && IFS= read -r -d '' fs && IFS= read -r -d '' media && IFS= read -r -d '' size; do
+            case "$kind" in
+                system)
+                    MEDIA_EN="$media"
+                    MEDIA_ZH="$media"
+                    if [[ "$SHOW_INVENTORY" == 1 ]]; then
+                        frame_row "Default / 默认" "$(printf '%s · %s GiB · %q' "$media" "$size" "$mountpoint")"
+                    fi
+                    ;;
+                data)
+                    DATA_PATHS+=("$mountpoint")
+                    frame_row "Mounted / 已挂载" "$(printf '%s · %s GiB · %q' "$media" "$size" "$mountpoint")"
+                    ;;
+                unmounted)
+                    UNMOUNTED_COUNT=$((UNMOUNTED_COUNT + 1))
+                    display_fs="$fs"
+                    if [[ "$fs" == "unformatted" ]]; then display_fs="unformatted / 未格式化"; fi
+                    frame_row "Unmounted / 未挂载" "$(printf '%q · %s GiB · %s · %s' "$dev" "$size" "$media" "$display_fs")"
+                    if [[ "$IS_ROOT" == 1 ]] && command -v mount >/dev/null 2>&1 && command -v umount >/dev/null 2>&1; then
+                        case "$fs" in
+                            ext2|ext3|ext4|xfs|btrfs|ntfs|ntfs3|exfat)
+                                MOUNT_DEVS+=("$dev")
+                                MOUNT_FILESYSTEMS+=("$fs")
+                                ;;
+                        esac
+                    fi
+                    ;;
+            esac
+        done
+        if [[ "$SHOW_INVENTORY" == 1 ]]; then frame_close; fi
+    } < "$RUN_TMP/inventory.fields"
+
+    if (( UNMOUNTED_COUNT > 0 )); then
+        if [[ "$IS_ROOT" == 0 ]]; then
+            echo "  Mounting requires root. An administrator can mount a formatted disk for a later run."
+            echo "  挂载需要 root 权限，可请管理员提前挂载已格式化的磁盘。"
+        fi
+        if (( ${#MOUNT_DEVS[@]} < UNMOUNTED_COUNT )) && [[ "$IS_ROOT" == 1 ]]; then
+            echo "  Temporary mounting requires mount/umount and a recognized filesystem. Raw disks are skipped."
+            echo "  临时挂载需要 mount/umount 和可识别的文件系统。未格式化的磁盘将跳过。"
+        fi
+    fi
+    if (( UNMOUNTED_COUNT > 0 )) && [[ "$AUTO_YES" == 0 && "$SKIP_MOUNT_PROMPT" == 0 ]]; then
+        printf '  [0 / Enter] Skip mounting, test default disk / 跳过挂载，测试默认磁盘 · %q\n' "$TARGET_DIR"
+        for i in "${!DATA_PATHS[@]}"; do
+            printf '  [%d] Benchmark mounted disk / 测试已挂载磁盘 · %q\n' "$((i + 1))" "${DATA_PATHS[i]}"
+        done
+        for i in "${!MOUNT_DEVS[@]}"; do
+            printf '  [m%d] Mount for this run / 仅为本次测试临时挂载 · %q\n' "$((i + 1))" "${MOUNT_DEVS[i]}"
+        done
+        read_tty "Storage target / 测试目标 [0]: "
+        choice="$REPLY_INPUT"
+        for i in "${!DATA_PATHS[@]}"; do
+            if [[ "$choice" == "$((i + 1))" ]]; then
+                TARGET_DIR="${DATA_PATHS[i]}"
+                MEDIA_EN=""
+                MEDIA_ZH=""
+                break
+            fi
+        done
+        for i in "${!MOUNT_DEVS[@]}"; do
+            if [[ "$choice" != "m$((i + 1))" ]]; then continue; fi
+            dev="${MOUNT_DEVS[i]}"
+            fs="${MOUNT_FILESYSTEMS[i]}"
+            if ! python3 "$TMP_CORE" --storage-inventory --target "$TARGET_DIR" | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)["unmounted_disks"]
+sys.exit(0 if any(row["dev"] == sys.argv[1] and row["fstype"] == sys.argv[2] for row in rows) else 1)
+' "$dev" "$fs"; then
+                echo "  Disk is no longer available for temporary mounting / 磁盘已无法临时挂载。" >&2
+                break
+            fi
+            name="${dev##*/}"
+            name="${name//[^a-zA-Z0-9_-]/_}"
+            candidate="/tmp/diskquality_mnt_${name}_$$"
+            mount_options="nosuid,nodev"
+            case "$fs" in
+                ntfs|ntfs3|exfat) mount_options+=",uid=0,gid=0,umask=077" ;;
+            esac
+            if mkdir -m 700 -- "$candidate"; then
+                TEMP_MOUNT_DIR="$candidate"
+                if mount -o "$mount_options" "$dev" "$TEMP_MOUNT_DIR" \
+                   && python3 "$TMP_CORE" --work-path --work-pid "$$" --target "$TEMP_MOUNT_DIR" >/dev/null; then
+                    TARGET_DIR="$TEMP_MOUNT_DIR"
+                    MEDIA_EN=""
+                    MEDIA_ZH=""
+                else
+                    echo "  Temporary mount unavailable. Using the default disk / 临时挂载不可用，继续测试默认磁盘。" >&2
+                    release_temporary_mount || true
+                fi
+            fi
+            break
+        done
     fi
 fi
-rm -f "$PROBE_FILE" 2>/dev/null || true
-if [[ -z "$PROBE_W_MBS" ]]; then PROBE_W_MBS="150.0"; fi
-if [[ -z "$PROBE_R_MBS" ]]; then PROBE_R_MBS="$PROBE_W_MBS"; fi
+PENDING_WORK_DIR=$(python3 "$TMP_CORE" --work-path --work-pid "$$" --target "$TARGET_DIR")
+mkdir -m 700 -- "$PENDING_WORK_DIR"
+WORK_DIR="$PENDING_WORK_DIR"
+WORK_PATTERN=$(python3 -c 'import re, sys; print(re.sub(r"[][\\.^$*+?{}()|]", lambda m: chr(92) + m[0], sys.argv[1]))' "$WORK_DIR")
 
-# Compute realistic per-group ETA from measured write speed + disk size + time budget
-EST_CORE_MIN=$(awk -v w="$PROBE_W_MBS" -v m="$MINUTES" 'BEGIN {
-    alloc_min = (4096.0 / (w > 10 ? w : 10)) / 60.0;
-    if (alloc_min > 3.5) alloc_min = 3.5;
-    base = (m * 0.22) + alloc_min;
-    if (base < 2.0) base = 2.0;
-    if (base > 8.0) base = 8.0;
-    printf "%.1f", base;
-}')
-EST_SUST_MIN=$(awk -v w="$PROBE_W_MBS" -v sgb="$STRESS_EST_GB" -v m="$MINUTES" 'BEGIN {
-    budget = m * 0.75;
-    if (budget < 2.0) budget = 2.0;
-    fill_min = (sgb * 1024.0 / (w > 10 ? w : 10)) / 60.0;
-    # time_based FIO caps at budget, plus initial file allocation/setup overhead on slow disks
-    overhead = (fill_min > budget ? budget * 0.15 : fill_min * 0.10);
-    if (overhead > 2.5) overhead = 2.5;
-    printf "%.1f", budget + overhead;
-}')
-EST_META_MIN=$(awk -v w="$PROBE_W_MBS" 'BEGIN { printf "%.1f", (w < 120 ? 0.8 : 0.3) }')
+# Time a 64 MiB incompressible write and read with the engine's aligned I/O.
+python3 "$TMP_CORE" --probe-only --work-pid "$$" --target "$TARGET_DIR" > "$RUN_TMP/probe.txt" &
+BENCH_PID=$!
+wait "$BENCH_PID"
+BENCH_PID=""
+read -r PROBE_W_MBS PROBE_R_MBS < "$RUN_TMP/probe.txt"
+CPU_CORES=$(python3 -c 'import os; print(len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1)')
+ESTIMATES=$(python3 "$TMP_CORE" --estimate-only --estimate-cores "$CPU_CORES" --lang "$LANG_CODE" \
+    --target "$TARGET_DIR" --minutes "$MINUTES" --profile "$EST_PROFILE" --probe-write-mbs "$PROBE_W_MBS")
+read -r EST_CORE_MIN EST_SUST_MIN EST_NETIP_MIN EST_META_MIN EST_GB_MIN EST_BASE_MIN STRESS_EST_GB STRESS_EFFECTIVE_GB DISK_TOTAL_GB <<< "$ESTIMATES"
+
+display_minutes() {
+    awk -v minutes="$1" 'BEGIN { printf "%.1f", minutes }'
+}
 
 ask_yn() {
-    local prompt="$1"
+    local result_var="$1" prompt="$2"
     if [[ "$AUTO_YES" == "1" ]]; then
-        echo -e "${YELLOW}${prompt}${RESET}y" >&2; echo "y"; return
+        printf '%b%s%by\n' "$YELLOW" "$prompt" "$RESET" >&2
+        REPLY_INPUT=y
+    else
+        read_tty "$prompt"
     fi
-    local ans
-    ans=$(read_tty "$prompt"); ans="${ans:-y}"
-    [[ "$ans" =~ ^[Nn]$ ]] && echo "n" || echo "y"
+    if [[ "$REPLY_INPUT" =~ ^[Nn]$ ]]; then
+        printf -v "$result_var" '%s' n
+    else
+        printf -v "$result_var" '%s' y
+    fi
 }
 
 if [[ "$LANG_CODE" == "en" ]]; then
     frame_open "Disk profile" 12
-    frame_row "Capacity" "${DISK_TOTAL_GB} GB (${MEDIA_EN}) · 50% stress ≈ ${STRESS_EST_GB} GB"
+    frame_row "Capacity" "${DISK_TOTAL_GB} GB${MEDIA_EN:+ · $MEDIA_EN} · Endurance cap ${STRESS_EST_GB} GB"
     frame_row "Quick probe" "W ${PROBE_W_MBS} MB/s · R ${PROBE_R_MBS} MB/s"
     frame_close
-    RUN_CORE=$(ask_yn "1/5 Run Disk Performance Suite (ioping + FIO 14-item + fsync + PT/Backup Concurrency, ~${EST_CORE_MIN}m) (default y) [Y/n]: ")
-    RUN_SUSTAINED=$(ask_yn "2/5 Run 50% Adaptive Capacity Endurance (${STRESS_EST_GB} GB) + iostat (~${EST_SUST_MIN}m) (default y) [Y/n]: ")
-    RUN_NETIP=$(ask_yn "3/5 Run Global Connectivity, Bulk Download & IP Quality / Denial Risk (~0.5m) (default y) [Y/n]: ")
-    RUN_META=$(ask_yn "4/5 Run Filesystem Metadata (10,000 files) & SMART / Ext4 Lifetime (~${EST_META_MIN}m) (default y) [Y/n]: ")
+    ask_yn RUN_CORE "1/5 Run Disk Performance Suite (ioping + FIO 14-item + fsync + PT/Backup Concurrency, ~$(display_minutes "$EST_CORE_MIN")m) (default y) [Y/n]: "
+    ask_yn RUN_SUSTAINED "2/5 Run 50% Adaptive Capacity Endurance (${STRESS_EFFECTIVE_GB} GB working set) + iostat (~$(display_minutes "$EST_SUST_MIN")m) (default y) [Y/n]: "
+    ask_yn RUN_NETIP "3/5 Run Global Connectivity, Bulk Download & IP Quality / Denial Risk (~$(display_minutes "$EST_NETIP_MIN")m) (default y) [Y/n]: "
+    ask_yn RUN_META "4/5 Run Filesystem Metadata (10,000 files) & SMART / Ext4 Lifetime (~$(display_minutes "$EST_META_MIN")m) (default y) [Y/n]: "
     if [[ "$AUTO_YES" == "1" ]]; then
         GB_ANS="1"
     else
-        GB_ANS=$(read_tty "5/5 CPU Benchmark (Geekbench Full Single/Multi-Core, ~3m) [1=GB5 (default), 2=GB6, 3=Skip]: ")
+        read_tty "5/5 CPU Benchmark (Geekbench Full Single/Multi-Core, ~$(display_minutes "$EST_GB_MIN")m) [1=GB6 (default), 2=GB5, 3=Skip]: "
+        GB_ANS="$REPLY_INPUT"
         GB_ANS="${GB_ANS:-1}"
     fi
 else
     frame_open "硬盘画像" 8
-    frame_row "容量" "${DISK_TOTAL_GB} GB（${MEDIA_ZH}）· 50% 压测 ≈ ${STRESS_EST_GB} GB"
+    frame_row "容量" "${DISK_TOTAL_GB} GB${MEDIA_ZH:+ · $MEDIA_ZH} · 持久压测上限 ${STRESS_EST_GB} GB"
     frame_row "实测预热" "写 ${PROBE_W_MBS} MB/s · 读 ${PROBE_R_MBS} MB/s"
     frame_close
-    RUN_CORE=$(ask_yn "1/5 运行 综合硬盘性能组（ioping 延迟 + FIO 14项 + 生产 fsync + PT/备份多并发，约 ${EST_CORE_MIN} 分钟）（回车默认 y）[Y/n]：")
-    RUN_SUSTAINED=$(ask_yn "2/5 运行 50% 容量自适应持久压测（${STRESS_EST_GB} GB）+ 逐分钟 iostat（约 ${EST_SUST_MIN} 分钟）（回车默认 y）[Y/n]：")
-    RUN_NETIP=$(ask_yn "3/5 运行 国际互联延迟、大文件下行与 IP 质量 / 被拒访问概率（约 30 秒）（回车默认 y）[Y/n]：")
-    RUN_META=$(ask_yn "4/5 运行 文件系统元数据（10,000 小文件）与 SMART / Ext4 通电寿命（约 ${EST_META_MIN} 分钟）（回车默认 y）[Y/n]：")
+    ask_yn RUN_CORE "1/5 运行 综合硬盘性能组（ioping 延迟 + FIO 14项 + 生产 fsync + PT/备份多并发，约 $(display_minutes "$EST_CORE_MIN") 分钟）（回车默认 y）[Y/n]："
+    ask_yn RUN_SUSTAINED "2/5 运行 50% 容量自适应持久压测（工作集 ${STRESS_EFFECTIVE_GB} GB）+ 逐分钟 iostat（约 $(display_minutes "$EST_SUST_MIN") 分钟）（回车默认 y）[Y/n]："
+    ask_yn RUN_NETIP "3/5 运行 国际互联延迟、大文件下行与 IP 质量 / 被拒访问概率（约 $(display_minutes "$EST_NETIP_MIN") 分钟）（回车默认 y）[Y/n]："
+    ask_yn RUN_META "4/5 运行 文件系统元数据（10,000 小文件）与 SMART / Ext4 通电寿命（约 $(display_minutes "$EST_META_MIN") 分钟）（回车默认 y）[Y/n]："
     if [[ "$AUTO_YES" == "1" ]]; then
         GB_ANS="1"
     else
-        GB_ANS=$(read_tty "5/5 CPU 性能测试（Geekbench 完整单核/多核跑分，约 3 分钟）[1=GB5 (回车默认), 2=GB6, 3=跳过]：")
+        read_tty "5/5 CPU 性能测试（Geekbench 完整单核/多核跑分，约 $(display_minutes "$EST_GB_MIN") 分钟）[1=GB6 (回车默认), 2=GB5, 3=跳过]："
+        GB_ANS="$REPLY_INPUT"
         GB_ANS="${GB_ANS:-1}"
     fi
 fi
 
 [[ -n "$GB_CLI" ]] && GB_ANS="$GB_CLI"
 case "$GB_ANS" in
-    2|gb6|GB6) GB_MODE="gb6" ;;
+    2|gb5|GB5) GB_MODE="gb5" ;;
     3|n|N|skip|SKIP|0) GB_MODE="skip" ;;
-    *) GB_MODE="gb5" ;;
+    *) GB_MODE="gb6" ;;
 esac
 
 RUN_IOPING="$RUN_CORE"; RUN_MATRIX="$RUN_CORE"; RUN_PROD="$RUN_CORE"; RUN_CONC="$RUN_CORE"
 RUN_NET="$RUN_NETIP"; RUN_IPQ="$RUN_NETIP"
 
-EST_LOW=$(awk -v c="$RUN_CORE" -v cm="$EST_CORE_MIN" -v s="$RUN_SUSTAINED" -v sm="$EST_SUST_MIN" -v n="$RUN_NETIP" -v m="$RUN_META" -v mm="$EST_META_MIN" -v g="$GB_MODE" 'BEGIN { t=0.2; if(c=="y") t+=cm; if(s=="y") t+=sm; if(n=="y") t+=0.5; if(m=="y") t+=(mm>0?mm:0.3); if(g!="skip") t+=3.0; printf "%.1f", t }')
-EST_HIGH=$(awk -v lo="$EST_LOW" -v r="$ROTA_VAL" 'BEGIN { f=(r=="1"?1.35:1.2); hi=lo*f; if(hi<lo+0.5) hi=lo+0.5; printf "%.1f", hi }')
+EST_TOTAL_MIN=$(awk -v base="$EST_BASE_MIN" -v c="$RUN_CORE" -v cm="$EST_CORE_MIN" \
+    -v s="$RUN_SUSTAINED" -v sm="$EST_SUST_MIN" -v n="$RUN_NETIP" -v nm="$EST_NETIP_MIN" \
+    -v m="$RUN_META" -v mm="$EST_META_MIN" -v g="$GB_MODE" -v gm="$EST_GB_MIN" 'BEGIN {
+    t=base; if(c=="y") t+=cm; if(s=="y") t+=sm; if(n=="y") t+=nm;
+    if(m=="y") t+=mm; if(g!="skip") t+=gm; printf "%.2f", t
+}')
 
 if [[ "$LANG_CODE" == "en" ]]; then
-    echo -e "\n${CYAN}>>> Estimated Total Runtime: ~${EST_LOW}–${EST_HIGH} min (${PLAT_TAG} · ${DISK_TOTAL_GB} GB ${MEDIA_EN} · CPU: ${GB_MODE}). Launching engine...${RESET}"
+    echo -e "\n${CYAN}>>> Estimated Total Runtime: ~${EST_TOTAL_MIN} min (${PLAT_TAG} · ${DISK_TOTAL_GB} GB${MEDIA_EN:+ $MEDIA_EN} · CPU: ${GB_MODE}). Launching engine...${RESET}"
 else
-    echo -e "\n${CYAN}>>> 预计总执行时间：约 ${EST_LOW}–${EST_HIGH} 分钟（${PLAT_TAG} · ${DISK_TOTAL_GB} GB ${MEDIA_ZH} · CPU: ${GB_MODE}），正在启动测评引擎...${RESET}"
+    echo -e "\n${CYAN}>>> 预计总执行时间：约 ${EST_TOTAL_MIN} 分钟（${PLAT_TAG} · ${DISK_TOTAL_GB} GB${MEDIA_ZH:+ $MEDIA_ZH} · CPU: ${GB_MODE}），正在启动测评引擎...${RESET}"
 fi
 
-curl -fsSL "${SITE_URL}/core.py" -o "$TMP_CORE"
-
 python3 "$TMP_CORE" \
-    --lang "$LANG_CODE" --target "$TARGET_DIR" --minutes "$MINUTES" \
+    --lang "$LANG_CODE" --target "$TARGET_DIR" --minutes "$MINUTES" --work-pid "$$" \
     --ioping "$RUN_IOPING" --matrix "$RUN_MATRIX" --prod "$RUN_PROD" \
     --concurrency "$RUN_CONC" --sustained "$RUN_SUSTAINED" \
     --network "$RUN_NET" --ip_quality "$RUN_IPQ" --meta "$RUN_META" \
-    --geekbench "$GB_MODE" --profile "$PROFILE_MODE" --probe-write-mbs "$PROBE_W_MBS" \
-    --site-url "$SITE_URL" --upload-url "${SITE_URL}/api/v1/record"
+    --geekbench "$GB_MODE" --profile "$PROFILE_MODE" --probe-write-mbs "$PROBE_W_MBS" --probe-read-mbs "$PROBE_R_MBS" \
+    --site-url "$SITE_URL" --upload-url "${SITE_URL}/api/v1/record" &
+BENCH_PID=$!
+BENCH_STATUS=0
+wait "$BENCH_PID" || BENCH_STATUS=$?
+BENCH_PID=""
+exit "$BENCH_STATUS"

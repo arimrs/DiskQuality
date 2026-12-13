@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DiskQuality v1.0.9 — Bilingual Objective VPS Disk, Concurrency, Global Network & IP Quality Suite
+DiskQuality v1.1.0 — Bilingual Objective VPS Disk, Concurrency, Global Network & IP Quality Suite
 - Tailored for PT / Storage / Backup VPS evaluation (pure objective data, zero subjective advice)
-- Adaptive 50% capacity / 20-minute endurance algorithm with >65% disk usage safety guard
+- Adaptive 50% capacity / 10-minute default disk budget with free-space safeguards
 - Live visual progress bar, thorough pre/post environment cleanup, and friendly kaomoji UX
 - Interactive module selection: skipped modules render as bold red "？？？" (zh) / "???" (en)
 - Supports paginated web cards, full panorama SVG/PNG, NodeSeek multi-tab, and standard Markdown
 """
 
 import os
+import errno
+import ipaddress
+import itertools
+import mmap
 import re
 import sys
 import json
 import html
+import http.client
 import math
 import time
 import random
@@ -24,11 +29,19 @@ import socket
 import shutil
 import argparse
 import subprocess
+import threading
+import tarfile
 import unicodedata
 import urllib.request
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from statistics import median
 
-VERSION = "v1.0.9 (2026.11.27)"
+VERSION = "v1.1.0 (2026.12.13)"
 DEFAULT_SITE_URL = os.environ.get("DQ_SITE_URL", "https://test.sakurado.top")
 
 TOOL_CREDITS = [
@@ -51,21 +64,21 @@ TOOL_CREDITS = [
 ]
 
 GLOBAL_TCP_TARGETS = [
-    ("Tokyo (JP)",       "hnd-jp-ping.vultr.com", 80),
-    ("Singapore (SG)",   "sgp-ping.vultr.com",    80),
+    ("Tokyo (JP)",       "speedtest.tyo11.jp.leaseweb.net", 80),
+    ("Singapore (SG)",   "sin-speed.hetzner.com", 443),
     ("Hong Kong (HK)",   "speedtest.hkg12.hk.leaseweb.net", 80),
-    ("Los Angeles (US)", "lax-ca-us-ping.vultr.com", 80),
-    ("New York (US)",    "nj-us-ping.vultr.com",  80),
-    ("Frankfurt (DE)",   "fra-de-ping.vultr.com", 80),
-    ("London (UK)",      "lon-gb-ping.vultr.com", 80),
-    ("Amsterdam (NL)",   "ams-nl-ping.vultr.com", 80),
+    ("Los Angeles (US)", "speedtest.lax12.us.leaseweb.net", 80),
+    ("New York (US)",    "speedtest.nyc1.us.leaseweb.net", 80),
+    ("Frankfurt (DE)",   "fsn1-speed.hetzner.com", 443),
+    ("London (UK)",      "speedtest.lon12.uk.leaseweb.net", 80),
+    ("Amsterdam (NL)",   "speedtest.ams1.nl.leaseweb.net", 80),
 ]
 
 UNLOCK_PROBES = [
     ("Cloudflare", "https://www.cloudflare.com/cdn-cgi/trace"),
-    ("Google",     "https://www.google.com/generate_204"),
-    ("YouTube",    "https://www.youtube.com/"),
-    ("Netflix",    "https://www.netflix.com/title/80018499"),
+    ("Google",     "https://www.google.com/search?q=diskquality&hl=en"),
+    ("YouTube",    "https://www.youtube.com/premium"),
+    ("Netflix",    "https://www.netflix.com/title/70143836"),
     ("Disney+",    "https://www.disneyplus.com/"),
     ("TikTok",     "https://www.tiktok.com/"),
     ("OpenAI",     "https://api.openai.com/v1/models"),
@@ -74,10 +87,22 @@ UNLOCK_PROBES = [
     ("Steam",      "https://store.steampowered.com/"),
 ]
 
+CHROME_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+}
+DNSBL_ZONES = (("Spamhaus", "zen.spamhaus.org"), ("Barracuda", "b.barracudacentral.org"),
+               ("SpamCop", "bl.spamcop.net"))
+FIO_JOB_COUNTS = {"matrix": 14, "prod": 4, "concurrency": 4}
+
 I18N = {
     "zh": {
         "title": "PT / 大盘 / 备份机 全维度客观测评报告",
-        "algo_line": "自适应算法：50% 容量 ({gb} GB) · {mins:.0f} 分钟预算  |  实际耗时：{elapsed} 分钟",
+        "algo_line": "自适应算法：50% 容量 ({gb} GB) · {mins} 分钟预算",
         "time_ver": "报告时间：{t}  |  脚本版本：{v}",
         "credits_hdr": "致谢与检测工具原站：",
         "s1": "一、操作系统与块设备拓扑",
@@ -140,7 +165,7 @@ I18N = {
     },
     "en": {
         "title": "PT / Storage / Backup VPS Objective Benchmark Report",
-        "algo_line": "Adaptive Algorithm: 50% Capacity ({gb} GB) · {mins:.0f}-Min Budget  |  Elapsed: {elapsed} min",
+        "algo_line": "Adaptive 50% Capacity ({gb} GB) · {mins}-Min Budget",
         "time_ver": "Report Time: {t}  |  Version: {v}",
         "credits_hdr": "Acknowledgments & Upstream Tools:",
         "s1": "1. Operating System & Block Device Topology",
@@ -213,29 +238,118 @@ C_BG_RED = f"{E}[1m{E}[41m{E}[37m"
 C_BG_YEL = f"{E}[1m{E}[43m{E}[30m"
 
 
-def calc_adaptive_plan(target_dir="/", total_minutes=20.0):
+def _is_root():
+    return getattr(os, "geteuid", lambda: -1)() == 0
+
+
+def _disk_space(target_dir):
     st = os.statvfs(target_dir)
-    total_gb = (st.f_blocks * st.f_frsize) / (1024 ** 3)
-    avail_gb = (st.f_bavail * st.f_frsize) / (1024 ** 3)
-    used_gb = (st.f_blocks * st.f_frsize - st.f_bfree * st.f_frsize) / (1024 ** 3)
+    gib = st.f_frsize / 1024**3
+    return st.f_blocks * gib, (st.f_blocks - st.f_bfree) * gib, st.f_bavail * gib
+
+
+def select_writable_target(target_dir=None):
+    candidates = (target_dir,) if target_dir is not None else (
+        ("/",) if _is_root() else (os.path.expanduser("~"), os.getcwd(), "/tmp")
+    )
+    for candidate in candidates:
+        path = os.path.realpath(candidate)
+        if os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK):
+            try:
+                if target_dir is not None or _is_root() or _disk_space(path)[2] >= 1.0:
+                    return path
+            except OSError:
+                continue
+    raise ValueError(f"No writable benchmark directory: {', '.join(candidates)}")
+
+
+def _space_limits(target_dir, non_root):
+    total, used, avail = _disk_space(target_dir)
+    used_pct = used * 100.0 / total if total else 0.0
+    if avail < 1.5 or (used_pct > 90.0 and avail < 10.0):
+        raise ValueError(f"Insufficient disk space ({avail:.2f} GiB available, {used_pct:.1f}% used)")
+    cap = avail * (0.35 if used_pct > 65.0 and avail >= 5.0 else 0.80)
+    if non_root:
+        cap = min(cap, avail * 0.25, 16.0)
+    return total, used, avail, used_pct, cap
+
+
+def calc_adaptive_plan(target_dir="/", total_minutes=10.0, probe_write_mbs=150.0,
+                       *, probe_read_mbs=None, profile="vps"):
+    non_root = not _is_root()
+    total_gb, used_gb, avail_gb, used_pct, safe_cap_gb = _space_limits(target_dir, non_root)
     raw_50_gb = total_gb * 0.50
-    safe_cap_gb = avail_gb * 0.80
-    stress_file_gb = max(1.0, round(min(raw_50_gb, safe_cap_gb), 2))
-    matrix_file_gb = max(0.5, min(4.0, round(stress_file_gb * 0.15, 2)))
-    total_sec = int(total_minutes * 60)
-    matrix_item_sec = max(5, min(10, int(total_sec * 0.18 / 22)))
-    sustained_total_sec = max(120, total_sec - matrix_item_sec * 22 - 90)
+    stress_file_gb = math.floor(min(raw_50_gb, safe_cap_gb) * 100) / 100
+    if not math.isfinite(total_minutes) or total_minutes <= 0:
+        raise ValueError("minutes must be positive and finite")
+    matrix_item_sec = 4 if total_minutes <= 6 else 5 if total_minutes <= 12 else 7
+    cap = 4.0 if profile == "dedicated" and probe_write_mbs >= 300 else 1.0 if profile == "container" else 2.0
+    speed_cap_gb = max(0.5, min(cap, round(max(probe_write_mbs, 50.0) * 0.012, 2)))
+    matrix_file_gb = max(0.5, min(speed_cap_gb, round(stress_file_gb * 0.15, 2)))
+    if non_root:
+        matrix_file_gb = min(matrix_file_gb, 1.0, stress_file_gb)
+    reserve = sum(FIO_JOB_COUNTS.values()) * (matrix_item_sec + 2.8) + 25
+    # Keep useful Time A/B samples at five minutes, where startup costs can exceed the nominal budget.
+    available = max(2, min(total_minutes, 5) * 30, total_minutes * 60 - reserve)
+    extra_minutes = max(0, total_minutes - 10)
+    seq_cap = min(total_minutes, 10) * 18 + extra_minutes * 24
+    mix_cap = min(total_minutes, 10) * 12 + extra_minutes * 18
+    seq_sec = max(1, round(min(seq_cap, available * 0.6)))
+    mix_sec = max(1, round(min(mix_cap, available * 0.4)))
     return {
         "target_dir": target_dir, "disk_total_gb": round(total_gb, 2), "disk_used_gb": round(used_gb, 2),
         "disk_avail_gb": round(avail_gb, 2), "target_ratio_pct": 50.0, "stress_file_gb": stress_file_gb,
         "stress_file_clamped": raw_50_gb > safe_cap_gb, "matrix_file_gb": matrix_file_gb,
+        "disk_used_pct": round(used_pct, 1), "high_usage_warning": used_pct > 65.0 and avail_gb >= 5.0,
         "budget_total_min": total_minutes, "matrix_item_sec": matrix_item_sec,
-        "sustained_seq_sec": sustained_total_sec // 2,
-        "sustained_mix_sec": sustained_total_sec - sustained_total_sec // 2,
+        "sustained_seq_sec": seq_sec, "sustained_mix_sec": mix_sec,
+        "stress_effective_gb": _stress_effective_gb(stress_file_gb, total_minutes, seq_sec, probe_write_mbs),
+        "probe_write_mbs": probe_write_mbs,
+        "probe_read_mbs": probe_write_mbs if probe_read_mbs is None else probe_read_mbs,
     }
 
 
-_ACTIVE_PROCS = []
+def _stress_effective_gb(stress_file_gb, minutes, seq_sec, write_mbs):
+    estimate = max(4.0, round(max(write_mbs, 40.0) * seq_sec / 1024.0 * 1.35, 1))
+    return round(min(stress_file_gb, estimate, 256.0 if minutes <= 12 else 512.0), 2)
+
+
+def _fio_ramp(runtime):
+    return int(runtime >= 4)
+
+
+def _meta_estimate(write_mbs):
+    return max(3.0, min(35.0, 1800.0 / max(write_mbs, 40.0)))
+
+
+def _phase_estimates(plan, cpu_cores, selected, gb_mode):
+    runtime = plan["matrix_item_sec"]
+    job_sec = runtime + _fio_ramp(runtime) + 1.8
+    write_mbs = plan["probe_write_mbs"]
+    estimates = {
+        "topo": 2.5,
+        "ioping": 4.0 if selected["ioping"] else 0.0,
+        **{phase: count * job_sec if selected[phase] else 0.0 for phase, count in FIO_JOB_COUNTS.items()},
+        "sustained_a": plan["sustained_seq_sec"] + 5.0 if selected["sustained"] else 0.0,
+        "sustained_b": plan["sustained_mix_sec"] + 5.0 if selected["sustained"] else 0.0,
+        "network": 14.0 if selected["network"] else 0.0,
+        "ip_quality": 8.0 if selected["ip_quality"] else 0.0,
+        "meta": _meta_estimate(write_mbs) if selected["meta"] else 0.0,
+        "geekbench": (125.0 if cpu_cores >= 8 else 165.0 if cpu_cores >= 3 else 210.0) if gb_mode != "skip" else 0.0,
+        "cleanup": 3.0,
+    }
+    first_fio = next((phase for phase in FIO_JOB_COUNTS if selected[phase]), None)
+    if first_fio:
+        estimates[first_fio] += min(15.0, plan["matrix_file_gb"] * 1024 / max(write_mbs, 20.0) * 0.15)
+    return estimates
+
+
+def _remaining_seconds(estimates):
+    # Network and IP quality start together and share a single wall-clock window.
+    return sum(estimates.values()) - min(estimates["network"], estimates["ip_quality"])
+
+
+_ACTIVE_PROCS = set()
 
 
 def _kill_all_active_procs():
@@ -258,10 +372,10 @@ def run_cmd(cmd, timeout=120):
     p = None
     try:
         p = subprocess.Popen(
-            cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, start_new_session=True,
+            cmd, shell=isinstance(cmd, str), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            encoding="utf-8", errors="replace", start_new_session=True,
         )
-        _ACTIVE_PROCS.append(p)
+        _ACTIVE_PROCS.add(p)
         out, err = p.communicate(timeout=timeout)
         return p.returncode, (out or "").strip(), (err or "").strip()
     except subprocess.TimeoutExpired:
@@ -276,8 +390,8 @@ def run_cmd(cmd, timeout=120):
     except Exception as e:
         return -1, "", str(e)
     finally:
-        if p is not None and p in _ACTIVE_PROCS:
-            _ACTIVE_PROCS.remove(p)
+        if p is not None:
+            _ACTIVE_PROCS.discard(p)
 
 
 def detect_platform_profile(virt_raw, cpu_model, cpu_cores, mem_mb):
@@ -285,8 +399,21 @@ def detect_platform_profile(virt_raw, cpu_model, cpu_cores, mem_mb):
     v = (virt_raw or "unknown").strip().lower()
     if os.path.exists("/.dockerenv"):
         return "container", "docker"
+    if os.path.exists("/run/.containerenv"):
+        return "container", "podman"
     if os.path.exists("/proc/vz") and not os.path.exists("/proc/bc"):
         return "container", "openvz"
+    if v in ("none", "", "unknown"):
+        v = _read_text("/run/systemd/container").lower() or v
+        hint = " ".join(_read_text(path).lower() for path in (
+            "/sys/class/dmi/id/product_name", "/sys/class/dmi/id/sys_vendor",
+            "/sys/firmware/devicetree/base/hypervisor/compatible",
+        ))
+        for token, vm in (("virtual machine", "microsoft"), ("vmware", "vmware"), ("virtualbox", "oracle"),
+                          ("kvm", "kvm"), ("qemu", "qemu"), ("xen", "xen"), ("bhyve", "bhyve")):
+            if v in ("none", "", "unknown") and token in hint:
+                v = vm
+                break
     if any(k in v for k in ("lxc", "openvz", "docker", "podman", "systemd-nspawn", "wsl", "vz")):
         return "container", v
     _, hv_flag, _ = run_cmd("grep -q ' hypervisor' /proc/cpuinfo 2>/dev/null && echo 1 || echo 0")
@@ -304,26 +431,38 @@ def probe_fio_capabilities(work_dir):
     """Auto-probe FIO ioengine & O_DIRECT support for LXC/OpenVZ/ZFS/OverlayFS/Dedicated compatibility."""
     test_f = os.path.join(work_dir, ".probe.bin")
     q_f = shlex.quote(test_f)
-    for ioe, direct in (("libaio", 1), ("psync", 1), ("psync", 0)):
-        rc, _, _ = run_cmd(f"fio --name=probe --filename={q_f} --size=1M --ioengine={ioe} --direct={direct} --rw=write --bs=4k --runtime=1 --output-format=json", timeout=15)
-        try: os.remove(test_f)
-        except Exception: pass
-        if rc == 0:
-            return ioe, direct
-    return "psync", 0
+    if shutil.which("fio"):
+        for ioe, direct in (("libaio", 1), ("psync", 1), ("psync", 0)):
+            rc, _, _ = run_cmd(f"fio --name=probe --filename={q_f} --size=1M --ioengine={ioe} --direct={direct} --rw=write --bs=4k --runtime=1 --output-format=json", timeout=15)
+            Path(test_f).unlink(missing_ok=True)
+            if rc == 0:
+                return ioe, direct
+    try:
+        with _io_file(test_f, os.O_CREAT | os.O_RDWR, direct=True) as fd, mmap.mmap(-1, 4096) as block:
+            _write_at(fd, block, 0)
+            _read_at(fd, block, 0, direct=True)
+        return "py-direct", 1
+    except OSError:
+        return "py-buffered", 0
+    finally:
+        Path(test_f).unlink(missing_ok=True)
 
 
 def calc_overselling_index(topo, matrix_res, prod_res, sustained_res):
     """
     Objective 0-100 Overselling Index (Lower is better; 0 = Dedicated Server reference baseline).
-    Anchored to standard Dedicated Server NVMe / SATA SSD / Enterprise HDD baselines.
+    Anchored to dedicated NVMe, SATA SSD, Hybrid and enterprise HDD baselines.
     """
     rota = str(topo.get("rotational", "0")).strip()
     bdev = (topo.get("base_dev", "") + " " + topo.get("disk_model", "")).lower()
-    if rota == "1":
+    effective = topo.get("effective_media") or ""
+    if effective == "Hybrid":
+        media = "Hybrid"
+        ref_bw, ref_4k, ref_p99 = 300.0, 12000.0, 12.0
+    elif effective == "HDD" or (not effective and rota == "1"):
         media = "HDD"
         ref_bw, ref_4k, ref_p99 = 160.0, 180.0, 35.0
-    elif "nvme" in bdev:
+    elif effective == "NVMe" or (not effective and "nvme" in bdev):
         media = "NVMe"
         ref_bw, ref_4k, ref_p99 = 1500.0, 60000.0, 2.0
     else:
@@ -391,6 +530,33 @@ def calc_overselling_index(topo, matrix_res, prod_res, sustained_res):
         "score": score, "tier": tier, "media": media,
         "d_bw": d_bw, "d_4k": d_4k, "d_lat": d_lat, "d_drop": d_drop,
     }
+
+
+def _effective_media(topo, ioping, matrix, buffered_mode=False):
+    observed = topo.get("effective_media")
+    if observed in ("Hybrid", "Virtual/FS"):
+        return observed
+    seq_w = rnd_iops = 0.0
+    if not buffered_mode:
+        rows = {row["name"]: row for row in matrix or [] if not row.get("error")}
+        seq_w = rows.get("SEQ1M_W_Q32", {}).get("w_bw_mbs", 0)
+        rnd_iops = rows.get("RND4K_R_Q1", {}).get("r_iops", 0)
+    seek_ms = math.inf
+    if ioping and ioping.get("direct_seek_direct", True):
+        samples = re.findall(r"([\d.]+)\s*(ns|[uµμ]s|ms|s)", ioping.get("direct_seek", ""))
+        if len(samples) >= 2:
+            value, unit = samples[1]
+            seek_ms = float(value) * {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "μs": 1e-3, "ms": 1, "s": 1000}[unit]
+    if str(topo.get("rotational")).strip() == "1":
+        virt = str(topo.get("virt") or "").lower()
+        virtualized = topo.get("virtualized", topo.get("profile") in ("vps", "vds", "container") or
+                               any(kind in virt for kind in ("kvm", "qemu", "vm", "xen", "lxc", "vz", "container")))
+        if virtualized and (
+                seek_ms < 1.5 or rnd_iops >= 500 or seq_w >= 350):
+            return "SSD (Virtual ROTA=1)"
+        return "HDD"
+    identity = f"{topo.get('disk_model', '')} {topo.get('base_dev', '')} {topo.get('mount_dev', '')}".lower()
+    return "NVMe" if observed == "NVMe" or "nvme" in identity or seq_w >= 1200 else "SSD"
 
 
 def calc_disk_score(topo, ioping_res, matrix_res, prod_res, conc_res, sustained_res, meta_res):
@@ -462,42 +628,326 @@ def calc_disk_score(topo, ioping_res, matrix_res, prod_res, conc_res, sustained_
     return {"score": score, "grade": grade, **subs}
 
 
-def collect_system_topology(target_dir="/", forced_profile="auto"):
-    _, virt_raw, _ = run_cmd("systemd-detect-virt 2>/dev/null || echo unknown")
+def _read_text(path):
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _entries(path):
+    try:
+        return sorted(os.listdir(path))
+    except OSError:
+        return []
+
+
+def _proc_mounts():
+    def unescape(field):
+        return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), field)
+
+    return [tuple(map(unescape, line.split()[:4])) for line in _read_text("/proc/mounts").splitlines()
+            if len(line.split()) >= 4]
+
+
+def _sys_block_inventory():
+    rows = []
+    for disk in _entries("/sys/block"):
+        base = f"/sys/block/{disk}"
+        rota, model = _read_text(f"{base}/queue/rotational"), _read_text(f"{base}/device/model")
+        for name, parent, path in [(disk, "", base)] + [
+                (child, disk, f"{base}/{child}") for child in _entries(base)
+                if os.path.isfile(f"{base}/{child}/partition")]:
+            size = _read_text(f"{path}/size")
+            rows.append(dict(name=name, kname=name, pkname=parent, type="part" if parent else "disk",
+                             size=int(size) * 512 if size.isdigit() else 0, rota=rota, model=model))
+    return rows
+
+
+def discover_storage_inventory(target_dir="/"):
+    """Build a namespace-aware storage inventory without opening raw block devices."""
+    rc, output, _ = run_cmd(["lsblk", "-J", "-b", "-o",
+                             "NAME,KNAME,PKNAME,TYPE,SIZE,ROTA,FSTYPE,MOUNTPOINT,MODEL,TRAN"], timeout=5)
+    try:
+        tree = json.loads(output).get("blockdevices") if rc == 0 else None
+    except (ValueError, AttributeError):
+        tree = None
+
+    nodes, parents = {}, {}
+
+    def add(rows, parent=""):
+        for row in rows:
+            name = row.get("kname") or row["name"]
+            links = parents.setdefault(name, set())
+            links.update(filter(None, (parent, row.get("pkname"))))
+            nodes[name] = {**nodes.get(name, {}), **row}
+            add(row.get("children") or [], name)
+
+    add(tree or _sys_block_inventory())
+    aliases = {}
+    for name, row in nodes.items():
+        for alias in (name, row["name"], _read_text(f"/sys/block/{name}/dm/name")):
+            if alias:
+                aliases[alias] = name
+        slaves = _entries(f"/sys/block/{name}/slaves")
+        parents[name].update(slaves)
+
+    for name, links in parents.items():
+        parents[name] = {aliases.get(link, link) for link in links} - {name}
+
+    def device_key(dev):
+        if not dev.startswith("/dev/"):
+            return ""
+        return aliases.get(os.path.basename(os.path.realpath(dev)), aliases.get(os.path.basename(dev), ""))
+
+    def mount_key(dev, mount):
+        key = device_key(dev)
+        if not key and dev.startswith("/dev/"):
+            try:
+                num = os.stat(mount).st_dev
+                link = f"/sys/dev/block/{os.major(num)}:{os.minor(num)}"
+                if os.path.islink(link):
+                    key = aliases.get(os.path.basename(os.path.realpath(link)), "")
+            except (OSError, AttributeError):
+                pass
+        return key
+
+    mounts = list(_proc_mounts())
+    swaps = {device_key(line.split()[0]) for line in _read_text("/proc/swaps").splitlines()[1:] if line.split()}
+    mounted = {}
+    for src, mount, fs, _ in mounts:
+        key = mount_key(src, mount)
+        if key:
+            mounted.setdefault(key, []).append((mount, fs))
+    for name, row in nodes.items():
+        if row.get("mountpoint") and name not in mounted:
+            mounted[name] = [(row["mountpoint"], row.get("fstype") or "")]
+            if not any(mount == row["mountpoint"] for _, mount, _, _ in mounts):
+                mounts.append((f"/dev/{name}", row["mountpoint"], row.get("fstype") or "", ""))
+
+    for fsid in _entries("/sys/fs/btrfs"):
+        members = _entries(f"/sys/fs/btrfs/{fsid}/devices")
+        for member in members:
+            if member in mounted:
+                for device in members:
+                    mounted.setdefault(device, mounted[member])
+                break
+
+    def ancestors(names):
+        seen, pending = set(), list(names)
+        while pending:
+            name = pending.pop()
+            if name not in seen:
+                seen.add(name)
+                pending.extend(parents.get(name, ()))
+        return seen
+
+    busy = ancestors(set(mounted) | (swaps - {""}))
+    if any(name.startswith("dm-") for name in nodes) and _is_root() and shutil.which("dmsetup"):
+        _, cache_status, _ = run_cmd(["dmsetup", "status", "--target", "cache"], timeout=3)
+        dm_cache = {aliases.get(line.split(":", 1)[0].strip()) for line in cache_status.splitlines()}
+    else:
+        dm_cache = set()
+
+    media_by_name = {}
+    for name, row in nodes.items():
+        rota = row.get("rota")
+        rota = "1" if rota is True else "0" if rota is False else str(rota or "0") if rota is not None else ""
+        stack_rota = set()
+        if name.startswith(("dm-", "md")):
+            for slave in ancestors(parents[name]):
+                value = _read_text(f"/sys/block/{slave}/queue/rotational")
+                if not value:
+                    value = nodes.get(slave, {}).get("rota")
+                if value in ("0", "1", 0, 1):
+                    stack_rota.add(int(value))
+        label = f"{name} {row['name']}".lower()
+        if name.startswith("nvme") or row.get("tran") == "nvme":
+            media = "NVMe"
+        elif (name.startswith("bcache") or name in dm_cache or re.search(r"dm-cache|lvmcache", label)
+              or stack_rota == {0, 1}):
+            media = "Hybrid"
+        else:
+            media = {"1": "HDD", "0": "SSD"}.get(rota, "Virtual/FS")
+        media_by_name[name] = media
+
+    gib = 1024**3
+    disks, unmounted, by_name = [], [], {}
+    for name, row in nodes.items():
+        if re.match(r"^(loop|ram|zram|sr|fd|nbd)\d", name) and name not in mounted:
+            continue
+        mount, fs = mounted.get(name, [("", row.get("fstype") or "")])[0]
+        size = int(row.get("size") or 0) / gib
+        backing = ancestors((name,))
+        media = media_by_name[name]
+        if any(media_by_name.get(parent) == "Hybrid" for parent in backing):
+            media = "Hybrid"
+        model = next((str(nodes[parent]["model"]).strip() for parent in [name, *sorted(backing - {name})]
+                      if parent in nodes and nodes[parent].get("model")), "")
+        dev = f"/dev/{name}"
+        display_name = row["name"]
+        if name.startswith("dm-") and os.path.exists(f"/dev/mapper/{display_name}"):
+            dev = f"/dev/mapper/{display_name}"
+        if not mount and name in busy:
+            child_m = [
+                entry for child, mlist in mounted.items()
+                if child != name and name in ancestors((child,))
+                for entry in mlist
+            ]
+            if child_m:
+                mount, child_fs = child_m[0]
+                fs = fs or child_fs
+        disk = dict(name=name, dev=dev, size_gb=round(size, 2), media=media,
+                    fstype=fs or ("unformatted" if tree else "unknown"), mountpoint=mount,
+                    model=model, mounted=bool(mount))
+        by_name[name] = disk
+        if row.get("type") != "part":
+            disks.append(disk)
+        if not mount and fs.lower() != "swap" and name not in swaps and size >= 1 and name not in busy:
+            unmounted.append(disk)
+
+    def describe(src, mount, fs):
+        disk = by_name.get(mount_key(src, mount))
+        if disk:
+            return {**disk, "mountpoint": mount, "fstype": fs or disk["fstype"], "mounted": True}
+        try:
+            size, _, _ = _disk_space(mount)
+        except (OSError, AttributeError):
+            size = 0.0
+        if fs.startswith(("nfs", "fuse", "cifs", "smb")):
+            src = fs
+        return dict(name=src, dev=src, size_gb=round(size, 2), media="Virtual/FS", fstype=fs,
+                    mountpoint=mount, model="", mounted=True)
+
+    target_path = os.path.realpath(target_dir)
+    target_mount = next(((src, mount, fs) for src, mount, fs, _ in reversed(
+        sorted(mounts, key=lambda entry: len(entry[1])))
+        if target_path == mount or target_path.startswith(mount.rstrip("/") + "/")), ("unknown", "/", ""))
+    target = describe(*target_mount)
+    # A shielded, mounted /dev source may still expose a real usable volume.
+    if target["media"] == "Virtual/FS" and not any(disk["dev"] == target["dev"] for disk in disks):
+        disks.append(target)
+    data = {}
+    for src, mount, fs, opts in mounts:
+        if (mount == "/" or re.match(r"^/(?:boot|snap|run|dev|proc|sys)(?:/|$)", mount)
+                or fs in {"tmpfs", "devtmpfs", "squashfs", "overlay", "ramfs", "autofs", "nsfs"}
+                or "ro" in opts.split(",") or not os.path.isdir(mount)
+                or not os.access(mount, os.W_OK | os.X_OK)):
+            continue
+        try:
+            if _disk_space(mount)[2] >= 1:
+                data[mount] = describe(src, mount, fs)
+        except OSError:
+            pass
+
+    cache = any(disk["media"] == "Hybrid" for disk in by_name.values())
+    media = {disk["media"] for disk in disks}
+    mixed = "HDD" in media and bool(media & {"SSD", "NVMe"})
+    multi = len(disks) > 1 or bool(unmounted or data)
+    layout = ("hybrid_cache" if cache else "hybrid_multi" if mixed else "shared_fs"
+              if target["media"] == "Virtual/FS" else "multi_disk" if multi else "single")
+    return dict(disks=disks, mounted_data_disks=list(data.values()), unmounted_disks=unmounted,
+                target_disk=target, hybrid_detected=cache or mixed, multi_disk_detected=multi,
+                storage_layout=layout, effective_media=target["media"])
+
+
+def _block_devices(mount_dev):
+    if not mount_dev.startswith("/dev/"):
+        return "", ""
+    quoted = shlex.quote(mount_dev)
+    _, parent, _ = run_cmd(f"lsblk -no PKNAME {quoted} 2>/dev/null | head -n1")
+    _, resolved, _ = run_cmd(f"readlink -f {quoted} 2>/dev/null")
+    logical = os.path.basename(resolved or mount_dev)
+    candidate = logical if os.path.isdir(f"/sys/block/{logical}") or not parent else parent
+    preferred = candidate or logical
+    seen = set()
+    while candidate and candidate not in seen:
+        seen.add(candidate)
+        sys_dir = f"/sys/class/block/{candidate}"
+        try:
+            slaves = sorted(os.listdir(f"{sys_dir}/slaves"))
+        except OSError:
+            slaves = []
+        if slaves:
+            candidate = slaves[0]
+        elif os.path.isfile(f"{sys_dir}/partition"):
+            candidate = os.path.basename(os.path.dirname(os.path.realpath(sys_dir)))
+        else:
+            break
+    base = candidate if candidate and os.path.isdir(f"/sys/block/{candidate}") else ""
+    iostat_dev = preferred if preferred and (base or os.path.exists(f"/sys/class/block/{preferred}")) else ""
+    return base, iostat_dev
+
+
+def _system_memory():
+    fields = {}
+    for line in _read_text("/proc/meminfo").splitlines():
+        key, _, value = line.partition(":")
+        match = re.match(r"\s*(\d+)", value)
+        if match:
+            fields[key] = int(match[1])
+    total = fields.get("MemTotal", 0)
+    free = fields.get("MemFree", 0)
+    available = min(total, fields.get("MemAvailable", free + fields.get("Buffers", 0) + fields.get("Cached", 0)))
+    swap = fields.get("SwapTotal", 0)
+    swap_used = max(0, swap - fields.get("SwapFree", 0))
+    return (total // 1024, f"{total // 1024}M (Used {(total - available) // 1024}M / Avail {available // 1024}M)",
+            f"{swap // 1024}M (Used {swap_used // 1024}M)" if swap else "0M")
+
+
+def _system_cpu():
+    fields = {}
+    for line in _read_text("/proc/cpuinfo").splitlines():
+        key, _, value = line.partition(":")
+        if value.strip():
+            fields.setdefault(key.strip(), value.strip())
+    model = next((fields[key] for key in ("model name", "Hardware", "Processor", "uarch", "Model")
+                  if fields.get(key) and not fields[key].isdigit()), "")
+    if not model and shutil.which("lscpu"):
+        _, info, _ = run_cmd(["lscpu"], timeout=3)
+        match = re.search(r"^Model name:\s*(.+)", info, re.M)
+        model = match[1] if match else ""
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cores = os.cpu_count() or 1
+    mhz = _num(fields.get("cpu MHz"))
+    if mhz is None:
+        khz = _num(_read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"))
+        mhz = khz / 1000 if khz is not None else None
+    return model, str(cores), f"{mhz:.3f}MHz" if mhz is not None else "N/A"
+
+
+def collect_system_topology(target_dir="/", forced_profile="auto", public_ip=None, network_env=None):
+    _, virt_raw, _ = run_cmd('v=$(systemd-detect-virt 2>/dev/null || true); echo "${v:-unknown}"')
+    virt_raw = (virt_raw or "unknown").splitlines()[0].strip()
     _, os_rel, _ = run_cmd("grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '\"'")
     _, kernel, _ = run_cmd("uname -r")
     _, arch, _ = run_cmd("uname -m")
     _, loadavg, _ = run_cmd("awk '{print $1\", \"$2\", \"$3}' /proc/loadavg")
-    _, cpu_model, _ = run_cmd("lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^[ \\t]+/,\"\",$2); print $2; exit}' || awk -F: '/model name|Hardware/{gsub(/^[ \\t]+/,\"\",$2); print $2; exit}' /proc/cpuinfo")
-    _, cpu_cores, _ = run_cmd("nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo")
-    _, cpu_mhz, _ = run_cmd("awk -F: '/cpu MHz/{gsub(/^[ \\t]+/,\"\",$2); printf \"%.3fMHz\", $2; exit}' /proc/cpuinfo")
-    _, mem_total_mb, _ = run_cmd("free -m | awk '/^Mem:/{print $2}'")
-    _, mem_line, _ = run_cmd("free -m | awk '/^Mem:/{printf \"%dM (Used %dM / Avail %dM)\", $2, $3, $7}'")
-    _, swap_line, _ = run_cmd("free -m | awk '/^Swap:/{if($2>0) printf \"%dM (Used %dM)\", $2, $3; else print \"0M\"}'")
-    _, pub_ip, _ = run_cmd("curl -s4m 4 https://api.ipify.org 2>/dev/null || curl -s6m 4 https://api64.ipify.org 2>/dev/null || hostname -I | awk '{print $1}'")
-    raw_ip = pub_ip.strip() if pub_ip else ""
-    if re.match(r'^\d+\.\d+\.\d+\.\d+$', raw_ip):
-        masked_ip = re.sub(r'^(\d+\.\d+)\.\d+\.\d+$', r'\1.*.*', raw_ip)
+    cpu_model, cpu_cores, cpu_mhz = _system_cpu()
+    mem_total_mb, mem_line, swap_line = _system_memory()
+    raw_ip = _detect_public_ip() if public_ip is None else public_ip
+    if "." in raw_ip and ":" not in raw_ip:
+        masked_ip = ".".join(raw_ip.split(".")[:2]) + ".*.*"
     elif ":" in raw_ip:
-        masked_ip = re.sub(r'^([0-9a-fA-F]*:[0-9a-fA-F]*):.*$', r'\1:*:*', raw_ip)
+        masked_ip = ":".join(ipaddress.ip_address(raw_ip).exploded.split(":")[:2]) + ":*:*"
     else:
         masked_ip = "Unknown"
 
-    profile, virt_disp = detect_platform_profile(virt_raw, cpu_model, cpu_cores, mem_total_mb or 0)
+    profile, virt_disp = detect_platform_profile(virt_raw, cpu_model, cpu_cores, mem_total_mb)
+    virtualized = profile != "dedicated"
     if forced_profile in ("dedicated", "vds", "vps", "container"):
         profile = forced_profile
 
-    q_target = shlex.quote(target_dir)
-    _, dev_src, _ = run_cmd(f"findmnt -n -o SOURCE {q_target} 2>/dev/null || df -P {q_target} | awk 'NR==2{{print $1}}'")
-    _, fs_type, _ = run_cmd(f"findmnt -n -o FSTYPE {q_target} 2>/dev/null || df -T {q_target} | awk 'NR==2{{print $2}}'")
-    _, base_dev, _ = run_cmd(f"lsblk -no PKNAME {shlex.quote(dev_src)} 2>/dev/null | head -n1")
-    if not base_dev and dev_src.startswith("/dev/"):
-        bn = os.path.basename(dev_src)
-        if re.match(r'^(nvme\d+n\d+|mmcblk\d+|loop\d+)p\d+$', bn):
-            base_dev = re.sub(r'p\d+$', '', bn)
-        else:
-            base_dev = bn.rstrip("0123456789")
-    sb = f"/sys/block/{base_dev}" if base_dev and os.path.exists(f"/sys/block/{base_dev}") else ""
+    inventory = discover_storage_inventory(target_dir)
+    target_disk = inventory.pop("target_disk")
+    inventory["disks"] = inventory["disks"][:12]
+    inventory["unmounted_disks"] = inventory["unmounted_disks"][:8]
+    inventory["mounted_data_disks"] = inventory["mounted_data_disks"][:12]
+    dev_src, fs_type = target_disk["dev"], target_disk["fstype"]
+    base_dev, iostat_dev = _block_devices(dev_src)
+    sb = f"/sys/block/{base_dev}" if base_dev else ""
     if sb:
         _, model, _ = run_cmd(f"cat {sb}/device/model 2>/dev/null || echo 'Physical/Virtual Disk'")
         _, rota, _ = run_cmd(f"cat {sb}/queue/rotational 2>/dev/null || echo '?'")
@@ -511,13 +961,18 @@ def collect_system_topology(target_dir="/", forced_profile="auto"):
         model, rota, sched, ra_kb, wcache, log_s, phy_s, disc = (
             f"Container/Virtual ({fs_type or 'fs'})", "?", "host-managed", "?", "?", "512", "512", "0"
         )
+    if rota == "?":
+        rota = {"HDD": "1", "SSD": "0", "NVMe": "0"}.get(target_disk["media"], "?")
 
     return {
+        **inventory, **(network_env if network_env is not None else detect_network_environment(raw_ip, None)),
+        "non_root": not _is_root(), "target_dir": target_dir, "virtualized": virtualized,
         "masked_ip": masked_ip, "virt": virt_disp, "profile": profile, "arch": arch,
         "os": f"{os_rel} {kernel}".strip(), "loadavg": loadavg,
         "cpu_model": cpu_model or f"{arch} CPU", "cpu_cores": cpu_cores or "1", "cpu_mhz": cpu_mhz or "N/A",
         "mem": mem_line, "swap": swap_line, "mount_dev": dev_src or "unknown",
-        "base_dev": f"/dev/{base_dev}" if base_dev else "virtual", "has_block_dev": bool(sb),
+        "base_dev": f"/dev/{base_dev}" if base_dev else "virtual",
+        "has_block_dev": bool(sb or iostat_dev), "iostat_dev": iostat_dev,
         "fs_type": fs_type or "unknown", "disk_model": model.strip(), "rotational": rota, "scheduler": sched,
         "read_ahead_kb": ra_kb, "write_cache": wcache, "sector": f"{log_s}B / {phy_s}B",
         "trim_supported": int(disc or 0) > 0,
@@ -525,8 +980,12 @@ def collect_system_topology(target_dir="/", forced_profile="auto"):
 
 
 def collect_poweron_lifetime(mount_dev, base_dev, fs_type="ext4"):
+    if not _is_root():
+        reason = "Requires root (Non-root/Box)"
+        return dict(smart_available=False, smart_power_on_hours=None, smart_raw_status=reason,
+                    fs_created=reason, mount_count=reason, lifetime_writes=reason)
     smart_avail, poh, smart_status = False, None, "Unavailable (Virtual/Container/Shielded)"
-    if base_dev and base_dev.startswith("/dev/") and os.path.exists(base_dev):
+    if shutil.which("smartctl") and base_dev.startswith("/dev/") and os.path.exists(base_dev):
         _, smart_out, _ = run_cmd(f"smartctl -a {shlex.quote(base_dev)} 2>&1 | head -n 60")
         if smart_out and "Unavailable" not in smart_out and "failed" not in smart_out.lower() and "Permission denied" not in smart_out:
             smart_avail = True
@@ -534,7 +993,7 @@ def collect_poweron_lifetime(mount_dev, base_dev, fs_type="ext4"):
             m = re.search(r'(?:Power_On_Hours|Power On Hours).*?([\d,]+)\s*$', smart_out, re.M)
             if m: poh = m.group(1).replace(",", "")
     cr_s = mc_s = lw_s = f"N/A ({fs_type})"
-    if (fs_type or "").startswith("ext") and mount_dev.startswith("/dev/"):
+    if shutil.which("tune2fs") and (fs_type or "").startswith("ext") and mount_dev.startswith("/dev/"):
         _, t2fs, _ = run_cmd(f"tune2fs -l {shlex.quote(mount_dev)} 2>/dev/null")
         cr = re.search(r'Filesystem created:\s*(.+)', t2fs)
         mc = re.search(r'Mount count:\s*(\d+)', t2fs)
@@ -549,92 +1008,185 @@ def collect_poweron_lifetime(mount_dev, base_dev, fs_type="ext4"):
     }
 
 
+def _geekbench_scores(output):
+    return tuple(
+        re.search(rf"^\s*\|?\s*{core}-Core(?:\s+Score\b|\s*\|)\s*[:|]?\s*(\d[\d,]*)",
+                  output, re.I | re.M)
+        for core in ("Single", "Multi")
+    )
+
+
+def _geekbench_page_scores(page):
+    scores = re.findall(r"class=['\"][^'\"]*\bscore\b[^'\"]*['\"][^>]*>\s*(\d+)\s*<", page, re.I)
+    if len(scores) >= 2:
+        return tuple(scores[:2])
+    matches = [
+        re.search(rf"{core}-Core Score\s*(?:<[^>]+>\s*)*[:|]?\s*(\d[\d,]*)", page, re.I)
+        for core in ("Single", "Multi")
+    ]
+    return tuple(match.group(1).replace(",", "") if match else None for match in matches)
+
+
 def run_geekbench(mode, work_dir):
     """Run full Geekbench 5 or Geekbench 6 CPU benchmark (Single-Core & Multi-Core) inside work_dir."""
     mode = (mode or "skip").lower()
     if mode not in ("gb5", "gb6"):
         return None
+    ver_label = "Geekbench 5" if mode == "gb5" else "Geekbench 6"
     _, arch, _ = run_cmd("uname -m")
     if arch not in ("x86_64", "amd64", "aarch64", "arm64"):
-        ver_label = "Geekbench 5" if mode == "gb5" else "Geekbench 6"
         return {"version": ver_label, "single_core": f"Unsupported({arch})", "multi_core": f"Unsupported({arch})", "url": ""}
-    is_arm = arch in ("aarch64", "arm64")
-    if mode == "gb5":
-        ver_label = "Geekbench 5"
-        url = (
-            "https://cdn.geekbench.com/Geekbench-5.5.1-LinuxARMPreview.tar.gz"
-            if is_arm else
-            "https://cdn.geekbench.com/Geekbench-5.5.1-Linux.tar.gz"
-        )
-        bin_name = "geekbench5"
-    else:
-        ver_label = "Geekbench 6"
-        url = (
-            "https://cdn.geekbench.com/Geekbench-6.3.0-LinuxARMPreview.tar.gz"
-            if is_arm else
-            "https://cdn.geekbench.com/Geekbench-6.3.0-Linux.tar.gz"
-        )
-        bin_name = "geekbench6"
-
+    versions = ("5.5.1",) if mode == "gb5" else ("6.7.2", "6.7.1", "6.3.0")
+    platform = "LinuxARMPreview" if arch in ("aarch64", "arm64") else "Linux"
+    bin_name = "geekbench5" if mode == "gb5" else "geekbench6"
     gb_dir = os.path.join(work_dir, f"_{mode}")
     os.makedirs(gb_dir, exist_ok=True)
     tgz = os.path.join(gb_dir, "gb.tar.gz")
-    q_tgz, q_dir = shlex.quote(tgz), shlex.quote(gb_dir)
-
-    rc, _, err = run_cmd(f"curl -fsSLm 120 {shlex.quote(url)} -o {q_tgz} && tar -xzf {q_tgz} -C {q_dir} --strip-components=1", timeout=150)
-    if rc != 0:
-        return {"version": ver_label, "single_core": "N/A", "multi_core": "N/A", "url": "", "error": "download_failed"}
-
-    bin_path = os.path.join(gb_dir, bin_name)
-    if not os.path.exists(bin_path):
-        # Fallback search inside extracted dir
-        for root_d, _, files in os.walk(gb_dir):
-            if bin_name in files:
-                bin_path = os.path.join(root_d, bin_name)
-                break
-    if not os.path.exists(bin_path):
-        return {"version": ver_label, "single_core": "N/A", "multi_core": "N/A", "url": "", "error": "binary_missing"}
-
-    rc, out, err = run_cmd(f"chmod +x {shlex.quote(bin_path)} && {shlex.quote(bin_path)} --upload 2>&1", timeout=600)
-    combined = (out or "") + "\n" + (err or "")
-    m_url = re.search(r"https://browser\.geekbench\.com/v[56]/cpu/\d+", combined)
-    res_url = m_url.group(0) if m_url else ""
-
-    sc, mc = "N/A", "N/A"
-    # Try parsing directly from CLI output first
-    m_sc = re.search(r"Single-Core Score\s+(\d+)", combined, re.I)
-    m_mc = re.search(r"Multi-Core Score\s+(\d+)", combined, re.I)
-    if m_sc: sc = m_sc.group(1)
-    if m_mc: mc = m_mc.group(1)
-
-    # If CLI output only gave the upload URL (standard for Geekbench 5/6 free CLI), fetch official result page
-    if (sc == "N/A" or mc == "N/A") and res_url:
-        try:
-            req = urllib.request.Request(res_url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                page = resp.read().decode("utf-8", errors="ignore")
-            scores = re.findall(r"class=['\"][^'\"]*\bscore\b[^'\"]*['\"][^>]*>\s*(\d+)\s*<", page, re.S | re.I)
-            if len(scores) >= 2:
-                sc, mc = scores[0], scores[1]
+    result = {"version": ver_label, "single_core": "N/A", "multi_core": "N/A", "url": ""}
+    try:
+        for version in versions:
+            url = f"https://cdn.geekbench.com/Geekbench-{version}-{platform}.tar.gz"
+            if shutil.which("curl"):
+                rc, code, _ = run_cmd(["curl", "-fsSLm", "120", "-w", "%{http_code}", "-o", tgz, url], timeout=122)
+                if rc == 0 and code == "200":
+                    break
             else:
-                m1 = re.search(r"Single-Core Score.*?(\d{2,6})", page, re.S | re.I)
-                m2 = re.search(r"Multi-Core Score.*?(\d{2,6})", page, re.S | re.I)
-                if m1: sc = m1.group(1)
-                if m2: mc = m2.group(1)
-        except Exception:
-            pass
+                try:
+                    with _urllib_open(url, 20) as response, open(tgz, "wb") as file:
+                        shutil.copyfileobj(response, file, 256 * 1024)
+                    break
+                except (OSError, http.client.HTTPException):
+                    continue
+        else:
+            return {**result, "error": "download_failed"}
+        try:
+            if hasattr(tarfile, "data_filter"):
+                with tarfile.open(tgz, "r:gz") as archive:
+                    archive.extractall(gb_dir, filter="data")
+            elif run_cmd(["tar", "-xzf", tgz, "-C", gb_dir, "--strip-components=1"], timeout=30)[0]:
+                return {**result, "error": "archive_invalid"}
+        except (OSError, tarfile.TarError, EOFError):
+            return {**result, "error": "archive_invalid"}
+        bin_path = next((os.path.join(root, bin_name) for root, _, files in os.walk(gb_dir) if bin_name in files), None)
+        if not bin_path:
+            return {**result, "error": "binary_missing"}
+        os.chmod(bin_path, os.stat(bin_path).st_mode | 0o100)
+        _, out, err = run_cmd([bin_path, "--upload"], timeout=600)
+        combined = out + "\n" + err
+        match = re.search(r"https://browser\.geekbench\.com/v[56]/cpu/\d+", combined)
+        res_url = match.group(0) if match else ""
+        scores = [m.group(1).replace(",", "") if m else None for m in _geekbench_scores(combined)]
+        if not all(scores) and res_url:
+            code, page, _ = _curl_fetch(res_url, timeout=15, family_flag=None, headers=CHROME_HEADERS)
+            if code == 200:
+                scores = [a or b for a, b in zip(scores, _geekbench_page_scores(page))]
+            if not all(scores):
+                try:
+                    req = urllib.request.Request(res_url, headers=CHROME_HEADERS)
+                    with urllib.request.urlopen(req, timeout=15) as resp:
+                        page = resp.read().decode("utf-8", errors="replace")
+                    scores = [a or b for a, b in zip(scores, _geekbench_page_scores(page))]
+                except (OSError, ValueError):
+                    pass
+        result.update(single_core=scores[0] or "N/A", multi_core=scores[1] or "N/A", url=res_url)
+        if not all(scores) and res_url:
+            result["note"] = "Scores require browser view (CF challenge)"
+        return result
+    finally:
+        shutil.rmtree(gb_dir, ignore_errors=True)
 
-    shutil.rmtree(gb_dir, ignore_errors=True)
-    return {"version": ver_label, "single_core": sc, "multi_core": mc, "url": res_url}
+
+_DIRECT_ERRORS = {errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
+@contextmanager
+def _io_file(path, flags, direct=False):
+    if direct:
+        if not (hasattr(os, "O_DIRECT") and hasattr(os, "preadv") and hasattr(os, "pwrite")):
+            raise OSError(errno.ENOSYS, "Aligned direct I/O unavailable")
+        flags |= os.O_DIRECT
+    fd = os.open(path, flags, 0o600)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _write_at(fd, block, offset):
+    if os.pwrite(fd, block, offset) != len(block):
+        raise OSError(errno.EIO, "Short benchmark write")
+
+
+def _read_at(fd, block, offset, direct):
+    size = os.preadv(fd, [block], offset) if direct else len(os.pread(fd, len(block), offset))
+    if size != len(block):
+        raise OSError(errno.EIO, "Short benchmark read")
+
+
+def _python_ioping(work_dir, res):
+    path = os.path.join(work_dir, ".latency.bin")
+    block_size = 4096
+    try:
+        with open(path, "wb") as file:
+            file.write(os.urandom(8 * 1024**2))
+            file.flush()
+            os.fsync(file.fileno())
+        offsets = random.sample(range(2048), 20)
+        for key in ("direct_seek", "cached_read", "sync_write"):
+            if res.get(key) not in (None, "N/A"):
+                continue
+            write = key == "sync_write"
+            direct_requested = key != "cached_read"
+            flags = os.O_RDWR | getattr(os, "O_SYNC", 0) if write else os.O_RDONLY
+            for direct in (True, False) if direct_requested else (False,):
+                samples = []
+                try:
+                    with _io_file(path, flags, direct) as fd, mmap.mmap(-1, block_size) as block:
+                        if key == "cached_read":
+                            os.pread(fd, block_size, 0)
+                        for offset in offsets:
+                            offset = offset * block_size if direct_requested else 0
+                            if write:
+                                block[:] = os.urandom(block_size)
+                            elif key == "direct_seek" and not direct and hasattr(os, "posix_fadvise"):
+                                try:
+                                    os.posix_fadvise(fd, offset, block_size, os.POSIX_FADV_DONTNEED)
+                                except OSError:
+                                    pass
+                            started = time.perf_counter_ns()
+                            if write:
+                                _write_at(fd, block, offset)
+                                if not getattr(os, "O_SYNC", 0):
+                                    os.fsync(fd)
+                            else:
+                                _read_at(fd, block, offset, direct)
+                            samples.append((time.perf_counter_ns() - started) / 1e6)
+                except OSError:
+                    continue
+                avg = sum(samples) / len(samples)
+                mdev = math.sqrt(sum((value - avg)**2 for value in samples) / len(samples))
+                res[key] = " / ".join(f"{value * 1000:.2f} us" if value < 1 else f"{value:.3f} ms"
+                                      for value in (min(samples), avg, max(samples), mdev))
+                if key == "direct_seek":
+                    res["direct_seek_direct"] = direct
+                break
+    except OSError:
+        pass
+    finally:
+        Path(path).unlink(missing_ok=True)
+    return res
 
 
 def run_ioping_tests(work_dir):
+    if not shutil.which("ioping"):
+        return _python_ioping(work_dir, dict.fromkeys(("direct_seek", "cached_read", "sync_write"), "N/A"))
     res = {}
     q_dir = shlex.quote(work_dir)
     for key, flags_list in [
         ("direct_seek", ["-D -c 20 -i 0.05", "-c 20 -i 0.05"]),
         ("cached_read", ["-C -c 20 -i 0.05"]),
-        ("sync_write",  ["-D -S -W -c 20 -i 0.05", "-S -W -c 20 -i 0.05"]),
+        ("sync_write",  ["-D -Y -W -c 20 -i 0.05", "-Y -W -c 20 -i 0.05",
+                         "-D -y -W -c 20 -i 0.05", "-y -W -c 20 -i 0.05"]),
     ]:
         val = "N/A"
         for flags in flags_list:
@@ -642,12 +1194,127 @@ def run_ioping_tests(work_dir):
             m = re.search(r'min/avg/max/mdev\s*=\s*([^\n]+)', out)
             if m:
                 val = m.group(1).strip()
+                if key == "direct_seek":
+                    res["direct_seek_direct"] = "-D" in flags.split()
                 break
         res[key] = val
-    return res
+    return _python_ioping(work_dir, res) if "N/A" in res.values() else res
 
 
-def run_fio_job(name, filepath, size_gb, rw, bs, iodepth, numjobs, runtime, direct=1, rwmixread=None, fsync=None, ioengine="libaio"):
+def _run_python_io_job(name, filepath, size_gb, rw, bs, iodepth, numjobs, runtime, direct=1,
+                       rwmixread=None, fsync=None, ramp_time=0, on_buffered_fallback=None):
+    block_size = int(bs[:-1]) * {"K": 1024, "M": 1024**2}[bs[-1].upper()]
+    blocks = max(1, int(size_gb * 1024**3) // block_size)
+    workers = min(32, blocks, iodepth * numjobs)
+    random_access = rw.startswith("rand")
+    direction = rw[4:] if random_access else rw
+    mix_read = 50 if rwmixread is None else rwmixread
+    seq_write = direction == "write" and not random_access
+
+    def run(use_direct):
+        with _io_file(filepath, os.O_RDWR | os.O_CREAT, use_direct) as fd:
+            write_positions = itertools.count()
+            write_lock = threading.Lock()
+            started = time.perf_counter_ns()
+            sample_start = started + int(ramp_time * 1e9)
+            deadline = sample_start + int(runtime * 1e9)
+
+            def worker(index):
+                rng = random.Random()
+                reads, writes = Counter(), Counter()
+                written = 0
+                position = index
+                with mmap.mmap(-1, block_size) as block:
+                    if direction != "read":
+                        block[:] = os.urandom(block_size)
+                    while time.perf_counter_ns() < deadline:
+                        if seq_write:
+                            # Issue every offset before advancing the file's populated prefix.
+                            with write_lock:
+                                slot = next(write_positions) % blocks
+                        else:
+                            slot = rng.randrange(blocks) if random_access else position
+                        offset = slot * block_size
+                        position += workers
+                        if position >= blocks:
+                            position = index
+                        read = direction == "read" or (direction == "rw" and rng.randrange(100) < mix_read)
+                        if not read:
+                            block[:8] = rng.getrandbits(64).to_bytes(8, "little")
+                        began = time.perf_counter_ns()
+                        if read:
+                            _read_at(fd, block, offset, use_direct)
+                        else:
+                            _write_at(fd, block, offset)
+                            written += 1
+                            if fsync and written % fsync == 0:
+                                os.fsync(fd)
+                        if began >= sample_start:
+                            # Quantization matches the report's 0.01 ms precision.
+                            ticks = round((time.perf_counter_ns() - began) / 10_000)
+                            (reads if read else writes)[ticks] += 1
+                return reads, writes
+
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                samples = list(pool.map(worker, range(workers)))
+            if direction != "read" and (not use_direct or fsync):
+                os.fsync(fd)
+            elapsed = max((time.perf_counter_ns() - sample_start) / 1e9, 0.001)
+        result = {"name": name}
+        for prefix, series in zip(("r", "w"), zip(*samples)):
+            latencies = Counter()
+            for values in series:
+                latencies.update(values)
+            count = sum(latencies.values())
+            result[f"{prefix}_bw_mbs"] = round(count * block_size / (elapsed * 1024**2), 2)
+            result[f"{prefix}_iops"] = round(count / elapsed, 1)
+            p95, p99 = math.ceil(count * 0.95), math.ceil(count * 0.99)
+            result[f"{prefix}_p95_ms"] = result[f"{prefix}_p99_ms"] = 0.0
+            cumulative = 0
+            for ticks, frequency in sorted(latencies.items()):
+                if cumulative < p95 <= cumulative + frequency:
+                    result[f"{prefix}_p95_ms"] = ticks / 100
+                cumulative += frequency
+                if cumulative >= p99:
+                    result[f"{prefix}_p99_ms"] = ticks / 100
+                    break
+            if prefix == "w":
+                result["w_bytes"] = count * block_size
+        return result
+
+    try:
+        # Reads and mixed workloads need allocated, incompressible data instead of sparse holes.
+        if direction != "write" or random_access:
+            existing = _file_size(filepath)
+            if existing < blocks * block_size:
+                with open(filepath, "ab") as file:
+                    remaining = blocks * block_size - existing
+                    while remaining:
+                        chunk = min(remaining, 1024**2)
+                        file.write(os.urandom(chunk))
+                        remaining -= chunk
+                    file.flush()
+                    os.fsync(file.fileno())
+        if direct:
+            try:
+                return run(True)
+            except OSError as error:
+                if error.errno not in _DIRECT_ERRORS:
+                    raise
+        result = run(False)
+        if direct and on_buffered_fallback is not None:
+            on_buffered_fallback()
+        return result
+    except OSError as error:
+        return {"name": name, "error": True, "reason": errno.errorcode.get(error.errno, "io_error")}
+
+
+def run_fio_job(name, filepath, size_gb, rw, bs, iodepth, numjobs, runtime, direct=1,
+                rwmixread=None, fsync=None, ioengine="libaio", fallocate=None, ramp_time=0,
+                probe_write_mbs=150.0, on_buffered_fallback=None):
+    if ioengine.startswith("py-") or not shutil.which("fio"):
+        return _run_python_io_job(name, filepath, size_gb, rw, bs, iodepth, numjobs, runtime,
+                                  direct, rwmixread, fsync, ramp_time, on_buffered_fallback)
     cmd = (
         f"fio --name={shlex.quote(name)} --filename={shlex.quote(filepath)} --size={int(size_gb * 1024)}M "
         f"--ioengine={shlex.quote(ioengine)} --direct={direct} --rw={rw} --bs={bs} "
@@ -656,13 +1323,19 @@ def run_fio_job(name, filepath, size_gb, rw, bs, iodepth, numjobs, runtime, dire
     )
     if rwmixread is not None: cmd += f" --rwmixread={rwmixread}"
     if fsync is not None: cmd += f" --fsync={fsync}"
-    rc, out, _ = run_cmd(cmd, timeout=runtime + 120)
+    if fallocate is not None: cmd += f" --fallocate={shlex.quote(fallocate)}"
+    if ramp_time: cmd += f" --ramp_time={ramp_time}"
+    setup_timeout = max(90, int(size_gb * 1024 / max(probe_write_mbs, 25.0) * 0.25))
+    timeout = min(runtime + 240, runtime + ramp_time + setup_timeout)
+    rc, out, _ = run_cmd(cmd, timeout=timeout)
     if rc != 0 or not out: return {"name": name, "error": True}
     try:
         s_idx, e_idx = out.find("{"), out.rfind("}")
         if s_idx < 0 or e_idx <= s_idx:
             return {"name": name, "error": True}
         j = json.loads(out[s_idx:e_idx + 1])["jobs"][0]
+        if j.get("error"):
+            return {"name": name, "error": True}
         r, w = j["read"], j["write"]
         return {
             "name": name,
@@ -678,212 +1351,497 @@ def run_fio_job(name, filepath, size_gb, rw, bs, iodepth, numjobs, runtime, dire
         return {"name": name, "error": True}
 
 
-def run_global_network_tests():
-    """Test TCP RTT + packet loss to 8 global hubs and bulk CDN download throughput (IPv4/IPv6 safe)."""
-    hubs = []
-    for label, host, port in GLOBAL_TCP_TARGETS:
-        rtts = []
-        tries = 4
-        for _ in range(tries):
-            t0 = time.perf_counter()
-            try:
-                s = socket.create_connection((host, port), timeout=2.5)
-                rtts.append((time.perf_counter() - t0) * 1000.0)
-                s.close()
-            except Exception:
-                pass
-        loss = round((tries - len(rtts)) * 100.0 / tries, 0)
-        if rtts:
-            hubs.append({"hub": label, "min": round(min(rtts), 1), "avg": round(sum(rtts)/len(rtts), 1), "max": round(max(rtts), 1), "loss": loss})
-        else:
-            hubs.append({"hub": label, "min": -1, "avg": -1, "max": -1, "loss": 100.0})
-
-    downloads = []
-    for name, url in [
-        ("Cloudflare 50MB", "https://speed.cloudflare.com/__down?bytes=52428800"),
-        ("CacheFly 100MB",  "https://cachefly.cachefly.net/100mb.test"),
-    ]:
-        rc, out, _ = run_cmd(f"curl -sS -L -m 15 -o /dev/null -w '%{{speed_download}}' {shlex.quote(url)}", timeout=20)
-        try:
-            mbs = round(float(out) / (1024 ** 2), 2)
-            downloads.append({"name": name, "mbs": mbs, "mbps": round(mbs * 8, 1)})
-        except Exception:
-            downloads.append({"name": name, "mbs": 0.0, "mbps": 0.0})
-    return {"hubs": hubs, "downloads": downloads}
-
-
-def _http_get_text(url, timeout=7, ua="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0"):
+def _tcp_hub_rtt(target, family=socket.AF_UNSPEC):
+    label, host, port = target
+    rtts = []
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": ua})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            return r.read().decode("utf-8", errors="ignore")
-    except Exception:
+        addresses = socket.getaddrinfo(host, port, family, type=socket.SOCK_STREAM)
+    except OSError:
+        addresses = []
+
+    def connect(address):
+        af, socktype, proto, _, sockaddr = address
+        with socket.socket(af, socktype, proto) as sock:
+            sock.settimeout(2.5)
+            started = time.perf_counter()
+            sock.connect(sockaddr)
+            return (time.perf_counter() - started) * 1000
+
+    if addresses:
+        chosen = addresses[0]
+        # Try one address from each stack before measuring a fixed endpoint.
+        candidates = {chosen[0]: chosen}
+        for address in addresses[1:]:
+            candidates.setdefault(address[0], address)
+        for address in candidates.values():
+            try:
+                connect(address)
+                chosen = address
+                break
+            except OSError:
+                continue
+        for _ in range(4):
+            try:
+                rtts.append(connect(chosen))
+            except OSError:
+                pass
+    return {
+        "hub": label, "loss": round((4 - len(rtts)) * 25.0, 0),
+        "min": round(min(rtts), 1) if rtts else -1,
+        "avg": round(sum(rtts) / len(rtts), 1) if rtts else -1,
+        "max": round(max(rtts), 1) if rtts else -1,
+    }
+
+
+def run_global_network_tests(network_env=None):
+    """Measure eight TCP hubs concurrently and keep bulk downloads sequential."""
+    env = network_env or {}
+    flag = "-6" if env.get("has_ipv6") and not env.get("has_ipv4") else None
+    family = socket.AF_INET6 if flag else socket.AF_UNSPEC
+
+    def download(name, url):
+        mbs = 0.0
+        if shutil.which("curl"):
+            cmd = ["curl", "-fsSLm", "15", "-o", os.devnull, "-w", "%{speed_download}"]
+            if flag:
+                cmd.extend((flag, "--noproxy", "*"))
+            rc, speed, _ = run_cmd([*cmd, url], timeout=17)
+            if rc == 0 or rc == 28:  # curl still reports throughput for a timed-out partial transfer.
+                mbs = round((_num(speed) or 0) / 1024**2, 2)
+        else:
+            started = time.perf_counter()
+            size = 0
+            try:
+                with _urllib_open(url, 15, flag) as response:
+                    while time.perf_counter() - started < 15:
+                        chunk = response.read1(128 * 1024)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+            except (OSError, http.client.HTTPException):
+                pass
+            if size:
+                mbs = round(size / (max(0.001, time.perf_counter() - started) * 1024**2), 2)
+        return {"name": name, "mbs": mbs, "mbps": round(mbs * 8, 1)}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        hubs = pool.map(lambda target: _tcp_hub_rtt(target, family), GLOBAL_TCP_TARGETS)
+        downloads = [
+            download("Cloudflare 50MB", "https://speed.cloudflare.com/__down?bytes=52428800"),
+            download("CacheFly 100MB", "https://cachefly.cachefly.net/100mb.test"),
+        ]
+        if downloads[-1]["mbs"] == 0.0:
+            downloads[-1] = download("Cloudflare 100MB", "https://speed.cloudflare.com/__down?bytes=104857600")
+        return {"hubs": list(hubs), "downloads": downloads}
+
+
+def _canonical_ip(value):
+    try:
+        return str(ipaddress.ip_address(str(value).strip()))
+    except ValueError:
         return ""
 
 
-def run_ip_quality_tests():
-    """
-    Multi-source IP quality & composite risk evaluation:
-    Queries IPPure, IP2Location.io, ping0.cc, ProxyCheck.io, Scamalytics, ip-api.com, ipinfo.io,
-    3-zone DNSBL, 10 platform reachability probes, and SMTP Port 25. Never persists raw IP.
-    """
-    meta = {"asn": "Unknown", "org": "Unknown", "location": "Unknown", "hosting": "Unknown", "native_type": "Unknown", "ping0_geo": "N/A"}
-    raw_ip = ""
-    risk_sources = []  # Each item: {"api": str, "raw": str, "score": int (0-100), "weight": float}
+def _detect_public_ip(family_flag=None):
+    endpoints = {
+        "-4": ("https://api.ipify.org", "https://ipv4.icanhazip.com"),
+        "-6": ("https://api64.ipify.org", "https://ipv6.icanhazip.com"),
+    }
+    for family in (family_flag,) if family_flag else endpoints:
+        urls = endpoints[family]
+        for url in urls:
+            code, body, _ = _curl_fetch(url, timeout=4, family_flag=family)
+            ip = _canonical_ip(body)
+            if code == 200 and ip and ((":" in ip) == (family == "-6")):
+                return ip
+    return ""
 
-    # 1. IPPure (my.ippure.com/v1/info) — direct fraudScore (0-100) + isResidential + isBroadcast
-    ipp_txt = _http_get_text("https://my.ippure.com/v1/info", timeout=7)
-    ipp_cc = ""
-    if ipp_txt:
-        try:
-            d = json.loads(ipp_txt)
-            raw_ip = str(d.get("ip", "")).strip() or raw_ip
-            if d.get("asn"): meta["asn"] = f"AS{d['asn']}"
-            if d.get("asOrganization"): meta["org"] = str(d["asOrganization"])
-            ipp_cc = str(d.get("countryCode", "")).upper()
-            loc_s = ", ".join(x for x in [d.get("countryCode", ""), d.get("region", ""), d.get("city", "")] if x)
-            if loc_s: meta["location"] = loc_s
-            is_res = bool(d.get("isResidential", False))
-            is_bc = bool(d.get("isBroadcast", False))
-            meta["native_type"] = ("住宅/Residential" if is_res else "机房/Datacenter") + " · " + ("广播/Broadcast" if is_bc else "原生/Native")
-            if "fraudScore" in d and d["fraudScore"] is not None:
-                fs = max(0, min(100, int(d["fraudScore"])))
-                risk_sources.append({"api": "IPPure", "raw": f"{fs} ({'Res' if is_res else 'DC'}/{'BC' if is_bc else 'Native'})", "score": fs, "weight": 0.25})
-        except Exception:
-            pass
 
-    # Fallback ASN/IP from ipinfo if IPPure missed
-    if not raw_ip or meta["asn"] == "Unknown":
-        ipi_txt = _http_get_text("https://ipinfo.io/json", timeout=6, ua="curl/8.0")
-        if ipi_txt:
+_NAT_IPV4 = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10")))
+
+
+def _local_interface_addresses():
+    _, lines, _ = run_cmd(["ip", "-o", "addr", "show", "scope", "global"], timeout=3)
+    values = re.findall(r"\binet6?\s+([^/\s]+)", lines)
+    if not values:
+        _, lines, _ = run_cmd(["hostname", "-I"], timeout=3)
+        values = lines.split()
+    if not values:
+        # Route lookups find the source address without transmitting a datagram.
+        for af, endpoint in ((socket.AF_INET, ("1.1.1.1", 53)),
+                             (socket.AF_INET6, ("2606:4700:4700::1111", 53, 0, 0))):
             try:
-                d = json.loads(ipi_txt)
-                raw_ip = str(d.get("ip", "")).strip() or raw_ip
-                org_s = d.get("org", "")
-                parts = org_s.split(" ", 1)
-                if meta["asn"] == "Unknown" and parts: meta["asn"] = parts[0]
-                if meta["org"] == "Unknown" and len(parts) > 1: meta["org"] = parts[1]
-                if meta["location"] == "Unknown":
-                    meta["location"] = ", ".join(x for x in [d.get("country", ""), d.get("region", ""), d.get("city", "")] if x)
-            except Exception:
+                with socket.socket(af, socket.SOCK_DGRAM) as sock:
+                    sock.connect(endpoint)
+                    values.append(sock.getsockname()[0])
+            except OSError:
                 pass
+    addresses = []
+    for value in values:
+        ip = _canonical_ip(value.split("%", 1)[0])
+        if ip:
+            addr = ipaddress.ip_address(ip)
+            if not (addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast):
+                addresses.append(addr)
+    return addresses
 
-    # 2. IP2Location.io (api.ip2location.io) — proxy detection & country verification
-    ip2_txt = _http_get_text("https://api.ip2location.io/", timeout=7)
-    ip2_cc = ""
-    if ip2_txt:
-        try:
-            d = json.loads(ip2_txt)
-            raw_ip = str(d.get("ip", "")).strip() or raw_ip
-            ip2_cc = str(d.get("country_code", "")).upper()
-            is_px = bool(d.get("is_proxy", False))
-            sc2 = 75 if is_px else 0
-            risk_sources.append({"api": "IP2Location", "raw": "Proxy" if is_px else "Clean(0)", "score": sc2, "weight": 0.15})
-        except Exception:
-            pass
 
-    # 3. ping0.cc (geo/jsonp/check) — Chinese geo/ASN check & cross-database consistency
-    p0_txt = _http_get_text("https://ping0.cc/geo/jsonp/check", timeout=7, ua="curl/8.0")
-    if p0_txt:
-        m = re.findall(r'"([^"]*)"', p0_txt)
-        if len(m) >= 5:
-            p0_ip, p0_geo, p0_asn, p0_org, p0_cc = m[0], m[1], m[2], m[3], m[4].upper()
-            raw_ip = raw_ip or p0_ip
-            meta["ping0_geo"] = f"{p0_geo} ({p0_asn} · {p0_cc})"
-            cc_ref = ipp_cc or ip2_cc
-            mismatch = bool(cc_ref and p0_cc and cc_ref != p0_cc)
-            sc_p0 = 45 if mismatch else 10
-            risk_sources.append({"api": "ping0.cc", "raw": f"{p0_cc}/{'广播偏差' if mismatch else '归属一致'}({sc_p0})", "score": sc_p0, "weight": 0.10})
-
-    # 4. ProxyCheck.io (risk 0-100 + proxy/VPN type)
-    if raw_ip and re.match(r'^[0-9a-fA-F.:]+$', raw_ip):
-        pc_txt = _http_get_text(f"https://proxycheck.io/v2/{raw_ip}?vpn=1&asn=1&risk=1", timeout=7)
-        if pc_txt:
-            try:
-                d = json.loads(pc_txt)
-                info = d.get(raw_ip, {})
-                if isinstance(info, dict) and "risk" in info:
-                    pc_r = max(0, min(100, int(info["risk"])))
-                    pc_t = str(info.get("type", "Clean"))
-                    risk_sources.append({"api": "ProxyCheck", "raw": f"{pc_r} ({pc_t})", "score": pc_r, "weight": 0.20})
-            except Exception:
-                pass
-
-    # 5. Scamalytics (fraud score 0-100)
-    if raw_ip and re.match(r'^[0-9a-fA-F.:]+$', raw_ip):
-        sc_txt = _http_get_text(f"https://scamalytics.com/ip/{raw_ip}", timeout=7)
-        if sc_txt:
-            ms = re.search(r'"score"\s*:\s*"(\d+)"', sc_txt)
-            mr = re.search(r'"risk"\s*:\s*"([^"]+)"', sc_txt)
-            if ms:
-                sc_v = max(0, min(100, int(ms.group(1))))
-                sc_r = mr.group(1) if mr else ""
-                risk_sources.append({"api": "Scamalytics", "raw": f"{sc_v} ({sc_r})", "score": sc_v, "weight": 0.15})
-
-    # 6. ip-api.com (hosting / proxy / mobile flags)
-    ia_txt = _http_get_text("http://ip-api.com/json/?fields=hosting,proxy,mobile", timeout=6, ua="curl/8.0")
-    if ia_txt:
-        try:
-            d2 = json.loads(ia_txt)
-            flags = [k for k in ("hosting", "proxy", "mobile") if d2.get(k)]
-            meta["hosting"] = "/".join(flags) if flags else "clean/residential"
-            sc_ia = 80 if d2.get("proxy") else (30 if d2.get("hosting") else 5)
-            risk_sources.append({"api": "ip-api", "raw": f"{meta['hosting']}({sc_ia})", "score": sc_ia, "weight": 0.10})
-        except Exception:
-            pass
-
-    # 7. 3-Zone DNSBL blacklist check (IPv4 only, fast local resolver)
-    dnsbl_hits = []
-    dnsbl_zones = [("Spamhaus", "zen.spamhaus.org"), ("Barracuda", "b.barracudacentral.org"), ("SpamCop", "bl.spamcop.net")]
-    if raw_ip and re.match(r'^\d+\.\d+\.\d+\.\d+$', raw_ip):
-        rev = ".".join(reversed(raw_ip.split(".")))
-        for z_lbl, zone in dnsbl_zones:
-            try:
-                socket.setdefaulttimeout(2.5)
-                socket.gethostbyname(f"{rev}.{zone}")
-                dnsbl_hits.append(z_lbl)
-            except Exception:
-                pass
-        sc_bl = min(100, len(dnsbl_hits) * 35)
-        risk_sources.append({"api": "DNSBL", "raw": f"{len(dnsbl_hits)}/3({sc_bl})", "score": sc_bl, "weight": 0.05})
-
-    # Compute weighted composite risk score (0-100, lower is cleaner)
-    if risk_sources:
-        w_sum = sum(x["weight"] for x in risk_sources)
-        comp_risk = round(sum(x["score"] * x["weight"] for x in risk_sources) / max(1e-6, w_sum), 1)
+def detect_network_environment(raw_ip, ip_family, *, public_ips=None):
+    if public_ips is None:
+        preferred = _canonical_ip(raw_ip)
+        ip_family = ip_family or ("IPv6" if ":" in preferred else "IPv4" if preferred else None)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            v4 = pool.submit(_detect_public_ip, "-4") if ip_family != "IPv4" or not preferred else None
+            v6 = pool.submit(_detect_public_ip, "-6") if ip_family != "IPv6" or not preferred else None
+            public_ipv4, public_ipv6 = v4.result() if v4 else preferred, v6.result() if v6 else preferred
     else:
-        comp_risk = 0.0
-    comp_tier = "low" if comp_risk <= 25 else ("mid" if comp_risk <= 55 else "high")
+        public_ipv4, public_ipv6 = public_ips
+    local_v4 = [addr for addr in _local_interface_addresses() if addr.version == 4]
+    has_ipv4, has_ipv6 = bool(public_ipv4), bool(public_ipv6)
+    nat = bool(has_ipv4 and local_v4 and ipaddress.ip_address(public_ipv4) not in local_v4
+               and all(any(addr in net for net in _NAT_IPV4) for addr in local_v4))
+    mode = ("NAT IPv4 + IPv6" if has_ipv6 else "NAT IPv4") if nat else (
+        "Public Dual-Stack" if has_ipv4 and has_ipv6 else "Public IPv4" if has_ipv4 else
+        "IPv6-Only" if has_ipv6 else "Offline/Restricted")
+    return dict(has_ipv4=has_ipv4, has_ipv6=has_ipv6, nat_detected=nat, network_mode=mode)
 
-    # Platform HTTP reachability probes
-    probes = []
-    denied = 0
-    for name, url in UNLOCK_PROBES:
-        rc, out, _ = run_cmd(f"curl -sS -L -m 6 -A 'Mozilla/5.0' -o /dev/null -w '%{{http_code}}' {shlex.quote(url)}", timeout=10)
-        code = int(out) if out.isdigit() else 0
-        ok = (200 <= code < 400) or (name == "OpenAI" and code == 401)
-        if not ok:
-            denied += 1
-        probes.append({"service": name, "code": code, "ok": ok})
 
-    total_p = len(probes)
-    denial_pct = round(denied * 100.0 / max(1, total_p), 1)
-    risk = "low" if denial_pct < 15 else ("mid" if denial_pct <= 40 else "high")
+def _urllib_open(url, timeout, family_flag=None, headers=None, follow=True):
+    handlers = []
+    if not follow:
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
 
-    p25_open = False
+        handlers.append(NoRedirect())
+    if family_flag:
+        family = socket.AF_INET6 if family_flag == "-6" else socket.AF_INET
+
+        def create_connection(address, timeout, source_address=None):
+            last_error = None
+            for af, socktype, proto, _, sockaddr in socket.getaddrinfo(*address, family, socket.SOCK_STREAM):
+                sock = socket.socket(af, socktype, proto)
+                try:
+                    sock.settimeout(timeout)
+                    if source_address:
+                        sock.bind(source_address)
+                    sock.connect(sockaddr)
+                    return sock
+                except OSError as error:
+                    sock.close()
+                    last_error = error
+            raise last_error or OSError("No address for selected IP family")
+
+        def factory(connection_type):
+            def connection(host, **kwargs):
+                conn = connection_type(host, **kwargs)
+                conn._create_connection = create_connection
+                return conn
+            return connection
+
+        class FamilyHTTP(urllib.request.HTTPHandler):
+            def http_open(self, request):
+                return self.do_open(factory(http.client.HTTPConnection), request)
+
+        class FamilyHTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, request):
+                return self.do_open(factory(http.client.HTTPSConnection), request, context=self._context)
+
+        handlers.extend((urllib.request.ProxyHandler({}), FamilyHTTP(), FamilyHTTPS()))
+    opener = urllib.request.build_opener(*handlers)
+    request = urllib.request.Request(url, headers={"User-Agent": "DiskQuality/1.1.0", **(headers or {})})
+    return opener.open(request, timeout=timeout)
+
+
+def _urllib_fetch(url, timeout, family_flag, headers, follow):
     try:
-        s = socket.create_connection(("gmail-smtp-in.l.google.com", 25), timeout=4)
-        p25_open = True
-        s.close()
-    except Exception:
-        pass
+        try:
+            response = _urllib_open(url, timeout, family_flag, headers, follow)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.code, response.read(4 * 1024**2).decode("utf-8", "replace"), response.geturl()
+    except (OSError, http.client.HTTPException, ValueError):
+        return 0, "", url
 
+
+def _curl_fetch(url, timeout=7, family_flag="-4", headers=None, follow=True):
+    if not shutil.which("curl"):
+        return _urllib_fetch(url, timeout, family_flag, headers, follow)
+    cmd = ["curl", "-sS", "-m", str(timeout), "--compressed"]
+    if family_flag:
+        cmd.extend((family_flag, "--noproxy", "*"))
+    if follow:
+        cmd.append("-L")
+    for key, value in (headers or {}).items():
+        cmd.extend(("-H", f"{key}: {value}"))
+    marker = "DiskQuality-HTTP:"
+    cmd.extend(("-w", f"\n{marker}%{{http_code}}\n%{{url_effective}}", url))
+    rc, output, _ = run_cmd(cmd, timeout=timeout + 2)
+    if rc != 0:
+        return 0, "", url
+    body, separator, metadata = output.rpartition(marker)
+    code, _, effective_url = metadata.partition("\n")
+    if not separator or not code.isdigit():
+        return 0, "", url
+    return int(code), body.rstrip("\n"), effective_url or url
+
+
+def _trace_country(body):
+    match = re.search(r"^loc=([A-Z]{2})\s*$", body, re.M | re.I)
+    return match.group(1).upper() if match else ""
+
+
+def _platform_probe(name, url, family_flag):
+    def result(state, code, detail):
+        return {"service": name, "state": state, "detail": detail, "ok": state == "pass", "code": code}
+
+    if not family_flag:
+        return result("denied", 0, "IP unavailable")
+
+    def fetch(endpoint):
+        code, body, effective_url = _curl_fetch(endpoint, family_flag=family_flag, headers=CHROME_HEADERS)
+        return code, body.lower(), effective_url.lower()
+
+    code, body, effective_url = fetch(url)
+    reachable = 200 <= code < 400
+    if name == "Reddit":
+        blocked = "blocked by network security" in body or "whoa there" in body
+        if code == 200 and not blocked:
+            via_js = "shreddit" in body and "solution" in body[:2500]
+            return result("pass", code, "Browser OK (JS)" if via_js else "Direct")
+        if code in (403, 429) or blocked:
+            login_code, login_body, _ = fetch("https://www.reddit.com/login/")
+            if login_code == 200 and "blocked by network security" not in login_body:
+                return result("restricted", 403, "Login Req (Anon 403)")
+            return result("denied", code or 403, "IP Blocked")
+        return result("denied", code, f"HTTP {code}" if code else "Timeout")
+    if name == "Netflix":
+        original_code, _, _ = fetch("https://www.netflix.com/title/80018499")
+        if code == 200 and not any(marker in body for marker in ("not available", "oh no!", "404 not found")):
+            return result("pass", code, "Full Unlock")
+        if original_code == 200:
+            return result("restricted", original_code, "Originals Only")
+        return result("denied", code, "Blocked")
+    if name == "OpenAI":
+        trace_code, trace_body, _ = fetch("https://chatgpt.com/cdn-cgi/trace")
+        loc = _trace_country(trace_body)
+        api_ok = code in (200, 401)
+        web_ok = trace_code == 200 and bool(loc) and loc not in {"CN", "HK", "MO", "RU", "BY", "IR", "KP", "CU", "SY"}
+        if api_ok and web_ok:
+            return result("pass", code, f"API+Web ({loc})")
+        if api_ok or web_ok:
+            return result("restricted", code, f"Partial ({loc or '?'})")
+        return result("denied", code, f"Blocked ({loc})" if loc else "Blocked")
+    if name == "Google":
+        if "sorry/index" in effective_url or code == 429 or "unusual traffic" in body:
+            return result("restricted", code, "CAPTCHA")
+        return result("pass", code, "Clean") if reachable else result("denied", code, "Blocked")
+    if name == "YouTube":
+        if reachable and "not available in your country" in body:
+            return result("restricted", code, "No Premium")
+        return result("pass", code, "Premium OK") if reachable else result("denied", code, "Blocked")
+    if name == "Disney+":
+        if reachable and "unavailable" not in effective_url and not any(
+                marker in body for marker in ("not available in your region", "disney+ is not available")):
+            return result("pass", code, "Reachable")
+        return result("denied", code, "Geo-Blocked" if code == 200 else f"HTTP {code}")
+    if name == "Cloudflare":
+        return result("pass", code, f"Edge ({_trace_country(body) or '?'})") if code == 200 else result("denied", code, f"HTTP {code}")
+    blocked = re.search(r"\b(?:403 forbidden|403 access denied|request blocked|access denied|blocked by network security)\b",
+                        body[:2500])
+    return result("pass", code, "Reachable") if reachable and not blocked else result("denied", code, "Blocked")
+
+
+def _dnsbl_lookup(raw_ip, label, zone):
+    reverse_ip = ".".join(reversed(raw_ip.split(".")))
+    try:
+        answer = socket.gethostbyname(f"{reverse_ip}.{zone}")
+    except socket.gaierror as err:
+        if err.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)):
+            return False, ""
+        return False, f"{label} (DNS error)"
+    except OSError:
+        return False, f"{label} (DNS error)"
+    codes = range(2, 12) if label == "Spamhaus" else (2,)
+    if answer in {f"127.0.0.{code}" for code in codes}:
+        return True, ""
+    if answer.startswith("127.255."):
+        return False, f"{label} (Open DNS)"
+    return False, f"{label} (unexpected DNS reply)"
+
+
+def _smtp_open(family_flag):
+    family = socket.AF_INET if family_flag == "-4" else socket.AF_INET6
+    try:
+        _, socktype, proto, _, addr = socket.getaddrinfo(
+            "gmail-smtp-in.l.google.com", 25, family, socket.SOCK_STREAM)[0]
+        with socket.socket(family, socktype, proto) as sock:
+            sock.settimeout(4)
+            sock.connect(addr)
+        return True
+    except (OSError, IndexError):
+        return False
+
+
+def run_ip_quality_tests(public_ip=None, network_env=None):
+    """Probe a single public address and keep that address out of the report."""
+    raw_ip = _detect_public_ip() if public_ip is None else public_ip
+    ip_family = ("IPv6" if ":" in raw_ip else "IPv4") if raw_ip else None
+    family_flag = {"IPv4": "-4", "IPv6": "-6"}.get(ip_family)
+    meta = {"asn": "Unknown", "org": "Unknown", "location": "Unknown", "hosting": "Unknown",
+            "native_type": "Unknown", "ping0_geo": "N/A"}
+    risk_sources = []
+    votes = set()
+
+    def add(api, raw, score, weight):
+        risk_sources.append({"api": api, "raw": raw, "score": score, "weight": weight})
+
+    def score(value):
+        value = _num(value)
+        return max(0, min(100, int(value))) if value is not None else None
+
+    def request(url):
+        code, body, _ = _curl_fetch(url, family_flag=family_flag)
+        return body if code == 200 else ""
+
+    def decoded(body, ip_key="ip"):
+        try:
+            data = _mapping(json.loads(body))
+        except ValueError:
+            return {}
+        return data if ip_key not in data or _canonical_ip(data[ip_key]) == raw_ip else {}
+
+    def location(*parts):
+        return ", ".join(str(part) for part in parts if part) or "Unknown"
+
+    urls = {
+        "ippure": "https://my.ippure.com/v1/info",
+        "ipinfo": f"https://ipinfo.io/{raw_ip}/json",
+        "ip2location": f"https://api.ip2location.io/?ip={raw_ip}",
+        "ping0": "https://ping0.cc/geo/jsonp/check",
+        "proxycheck": f"https://proxycheck.io/v2/{raw_ip}?vpn=1&asn=1&risk=1",
+        "scamalytics": f"https://scamalytics.com/ip/{raw_ip}",
+        "ip-api": f"http://ip-api.com/json/{raw_ip}?fields=status,countryCode,regionName,city,isp,org,as,hosting,proxy,mobile",
+    }
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        probes = [pool.submit(_platform_probe, name, url, family_flag) for name, url in UNLOCK_PROBES]
+        sources = {key: pool.submit(request, url) for key, url in urls.items()} if raw_ip else {}
+        dns_tasks = [(label, pool.submit(_dnsbl_lookup, raw_ip, label, zone))
+                     for label, zone in DNSBL_ZONES] if ip_family == "IPv4" else []
+        smtp = pool.submit(_smtp_open, family_flag) if family_flag else None
+        responses = {key: task.result() for key, task in sources.items()}
+        dns_results = [(label, *task.result()) for label, task in dns_tasks]
+        probes = [task.result() for task in probes]
+        p25_open = smtp.result() if smtp else False
+
+    ipp = decoded(responses.get("ippure", ""))
+    if ipp.get("asn"):
+        meta["asn"] = "AS" + re.sub(r"^AS", "", str(ipp["asn"]), flags=re.I)
+    if ipp.get("asOrganization"):
+        meta["org"] = str(ipp["asOrganization"])
+    ipp_cc = str(ipp.get("countryCode") or "").upper()
+    meta["location"] = location(ipp_cc, ipp.get("region"), ipp.get("city"))
+    is_res = ipp.get("isResidential")
+    is_bc = ipp.get("isBroadcast")
+    if isinstance(is_res, bool):
+        votes.add("residential" if is_res else "datacenter")
+        native = "住宅/Residential" if is_res else "机房/Datacenter"
+        if isinstance(is_bc, bool):
+            native += " · " + ("广播/Broadcast" if is_bc else "原生/Native")
+        meta["native_type"] = native
+    ip_score = score(ipp.get("fraudScore"))
+    if ip_score is not None:
+        add("IPPure", f"{ip_score} ({meta['native_type']})", ip_score, 0.25)
+
+    ipinfo = decoded(responses.get("ipinfo", ""))
+    org_parts = str(ipinfo.get("org") or "").split(maxsplit=1)
+    if meta["asn"] == "Unknown" and org_parts:
+        meta["asn"] = org_parts[0]
+    if meta["org"] == "Unknown" and len(org_parts) == 2:
+        meta["org"] = org_parts[1]
+    if meta["location"] == "Unknown":
+        meta["location"] = location(ipinfo.get("country"), ipinfo.get("region"), ipinfo.get("city"))
+
+    ip2 = decoded(responses.get("ip2location", ""))
+    ip2_cc = str(ip2.get("country_code") or "").upper()
+    if isinstance(ip2.get("is_proxy"), bool):
+        proxy = ip2["is_proxy"]
+        add("IP2Location", "Proxy" if proxy else "Clean(0)", 75 if proxy else 0, 0.15)
+
+    geo = re.findall(r'"([^"]*)"', responses.get("ping0", ""))
+    reference_country = ipp_cc or ip2_cc
+    if len(geo) >= 5 and _canonical_ip(geo[0]) == raw_ip:
+        country = geo[4].upper()
+        meta["ping0_geo"] = f"{geo[1]} ({geo[2]} · {country})"
+        if reference_country and country:
+            mismatch = country != reference_country
+            add("ping0.cc", f"{country}/{'Mismatch(35)' if mismatch else 'Consistent(0)'}",
+                35 if mismatch else 0, 0.10)
+
+    pc = decoded(responses.get("proxycheck", ""))
+    pc_info = next((_mapping(value) for key, value in pc.items() if _canonical_ip(key) == raw_ip), {})
+    pc_type = str(pc_info.get("type") or "")
+    if re.search(r"hosting|datacenter|data center|vpn|proxy|tor\b", pc_type, re.I):
+        votes.add("datacenter")
+    elif re.search(r"residential|\bisp\b|mobile|wireless|clean", pc_type, re.I):
+        votes.add("residential")
+    pc_score = score(pc_info.get("risk"))
+    if pc_score is not None:
+        add("ProxyCheck", f"{pc_score} ({pc_type or 'Unknown'})", pc_score, 0.20)
+
+    scam = responses.get("scamalytics", "")
+    scam_match = re.search(r'"score"\s*:\s*"?(\d+)', scam)
+    if scam_match:
+        scam_score = score(scam_match.group(1))
+        scam_risk = re.search(r'"risk"\s*:\s*"([^"]+)"', scam)
+        add("Scamalytics", f"{scam_score} ({scam_risk.group(1) if scam_risk else 'Unknown'})", scam_score, 0.15)
+
+    ip_api = decoded(responses.get("ip-api", ""), "query")
+    if ip_api.get("status") == "success":
+        if meta["location"] == "Unknown":
+            meta["location"] = location(ip_api.get("countryCode"), ip_api.get("regionName"), ip_api.get("city"))
+        if meta["asn"] == "Unknown" and ip_api.get("as"):
+            meta["asn"] = ip_api["as"].split(maxsplit=1)[0]
+        if meta["org"] == "Unknown":
+            meta["org"] = ip_api.get("org") or ip_api.get("isp") or "Unknown"
+        flags = [key for key in ("hosting", "proxy", "mobile") if ip_api.get(key) is True]
+        if isinstance(ip_api.get("hosting"), bool) and isinstance(ip_api.get("proxy"), bool):
+            meta["hosting"] = "/".join(flags) if flags else "clean/residential"
+            votes.add("datacenter" if ip_api["proxy"] or ip_api["hosting"] else "residential")
+            ip_api_score = 80 if ip_api["proxy"] else 30 if ip_api["hosting"] else 5
+            add("ip-api", f"{meta['hosting']}({ip_api_score})", ip_api_score, 0.10)
+
+    dnsbl_hits = [label for label, hit, _ in dns_results if hit]
+    dnsbl_skipped = [skip for _, _, skip in dns_results if skip]
+    dnsbl_checked = len(dns_results) - len(dnsbl_skipped)
+    if dnsbl_checked:
+        bl_score = min(100, int(round(len(dnsbl_hits) * 100.0 / dnsbl_checked)))
+        bl_detail = f"({', '.join(dnsbl_hits)})" if dnsbl_hits else "Clean"
+        add("DNSBL", f"{len(dnsbl_hits)}/{dnsbl_checked} {bl_detail}", bl_score, 0.08)
+
+    comp_risk = 0.0
+    if risk_sources:
+        outlier = max(risk_sources, key=lambda source: source["score"])
+        if len(risk_sources) >= 4 and outlier["score"] - median(row["score"] for row in risk_sources) > 45:
+            outlier["weight"] *= 0.5
+        comp_risk = round(sum(row["score"] * row["weight"] for row in risk_sources)
+                          / sum(row["weight"] for row in risk_sources), 1)
+    comp_tier = "low" if comp_risk <= 25 else "mid" if comp_risk <= 55 else "high"
+    denied = sum(p["state"] == "denied" for p in probes)
+    restricted = sum(p["state"] == "restricted" for p in probes)
+    denial_pct = round((denied + 0.5 * restricted) * 100.0 / max(1, len(probes)), 1)
+    risk = "low" if denial_pct < 15 else "mid" if denial_pct <= 40 else "high"
     return {
-        "meta": meta, "probes": probes, "denied_count": denied, "total_probes": total_p,
+        **(network_env if network_env is not None else detect_network_environment(raw_ip, ip_family)),
+        "meta": meta, "ip_family": ip_family, "type_consensus": "mixed" if len(votes) > 1 else next(iter(votes), "unknown"),
+        "probes": probes, "denied_count": denied, "restricted_count": restricted, "total_probes": len(probes),
         "denial_pct": denial_pct, "risk": risk, "port25_open": p25_open,
         "composite_risk": comp_risk, "composite_tier": comp_tier,
-        "risk_sources": [{"api": x["api"], "raw": x["raw"], "score": x["score"]} for x in risk_sources],
-        "dnsbl_hits": dnsbl_hits, "dnsbl_total": len(dnsbl_zones),
+        "risk_sources": [{key: row[key] for key in ("api", "raw", "score")} for row in risk_sources],
+        "dnsbl_hits": dnsbl_hits, "dnsbl_total": len(DNSBL_ZONES),
+        "dnsbl_checked": dnsbl_checked, "dnsbl_skipped": dnsbl_skipped,
     }
 
 
@@ -915,38 +1873,32 @@ def run_metadata_bench(work_dir):
     }
 
 
-def parse_iostat_minutes(log_path, dev_short, seq_minutes):
+def parse_iostat_minutes(log_path, dev_short, seq_minutes, mount_dev=""):
     """Header-aware iostat -dxm parser compatible with both sysstat 11.x and 12.x."""
     if not os.path.exists(log_path): return []
     col_map = {}
-    samples = []
+    devices = {dev_short: [], os.path.basename(mount_dev): []}
     with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
         for line in f:
             parts = line.split()
             if not parts: continue
             if parts[0] == "Device" or parts[0] == "Device:":
-                for idx, h in enumerate(parts[1:]):
-                    col_map[h.lower()] = idx
+                col_map = {h.lower(): idx for idx, h in enumerate(parts[1:])}
                 continue
-            if len(parts) >= 12 and parts[0] == dev_short:
+            if col_map and parts[0] in devices:
                 try:
                     vals = [float(x) for x in parts[1:]]
-                    i_rs = col_map.get("r/s", 0)
-                    i_rmb = col_map.get("rmb/s", col_map.get("rkB/s".lower(), 1))
-                    i_ws = col_map.get("w/s", 5)
-                    i_wmb = col_map.get("wmb/s", col_map.get("wkB/s".lower(), 6))
-                    i_wa = col_map.get("w_await", col_map.get("await", 10))
-                    i_ut = col_map.get("%util", len(vals) - 1)
-                    samples.append((
-                        vals[i_rs] if i_rs < len(vals) else 0.0,
-                        vals[i_rmb] if i_rmb < len(vals) else 0.0,
-                        vals[i_ws] if i_ws < len(vals) else 0.0,
-                        vals[i_wmb] if i_wmb < len(vals) else 0.0,
-                        vals[i_wa] if i_wa < len(vals) else 0.0,
-                        vals[i_ut] if i_ut < len(vals) else 0.0,
+                    def value(column):
+                        idx = col_map.get(column)
+                        return vals[idx] if idx is not None else 0.0
+                    devices[parts[0]].append((
+                        value("r/s"), value("rmb/s") if "rmb/s" in col_map else value("rkb/s") / 1024,
+                        value("w/s"), value("wmb/s") if "wmb/s" in col_map else value("wkb/s") / 1024,
+                        value("w_await") if "w_await" in col_map else value("await"), value("%util"),
                     ))
-                except Exception:
+                except (ValueError, IndexError):
                     pass
+    samples = devices[dev_short] or devices[os.path.basename(mount_dev)]
     minutes = []
     for i in range(0, len(samples), 12):
         chunk = samples[i:i + 12]
@@ -954,7 +1906,7 @@ def parse_iostat_minutes(log_path, dev_short, seq_minutes):
         m_idx = len(minutes) + 1
         n = len(chunk)
         minutes.append({
-            "min": m_idx, "is_seq": m_idx <= max(1, seq_minutes),
+            "min": m_idx, "is_seq": m_idx <= seq_minutes,
             "r_s": round(sum(r[0] for r in chunk) / n, 1),
             "r_mb": round(sum(r[1] for r in chunk) / n, 2),
             "w_s": round(sum(r[2] for r in chunk) / n, 1),
@@ -963,6 +1915,121 @@ def parse_iostat_minutes(log_path, dev_short, seq_minutes):
             "util": round(sum(r[5] for r in chunk) / n, 1),
         })
     return minutes
+
+
+def _parse_diskstats(text, devices):
+    """Return read/write operations, 512-byte sectors, write latency and busy time counters."""
+    snapshot = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 14 or parts[2] not in devices:
+            continue
+        try:
+            snapshot[parts[2]] = tuple(int(parts[index]) for index in (3, 5, 7, 9, 10, 12))
+        except ValueError:
+            continue
+    return snapshot
+
+
+def _diskstats_minutes(samples, is_seq):
+    buckets = {}
+    for started, ended, delta in samples:
+        elapsed = ended - started
+        minute = int(started // 60)
+        # Split an interval that straddles a minute; counters cover the whole interval.
+        while started < ended:
+            stop = min(ended, (minute + 1) * 60)
+            overlap = stop - started
+            totals = buckets.setdefault(minute, [0.0] * 7)
+            totals[0] += overlap
+            for index, value in enumerate(delta, 1):
+                totals[index] += value * overlap / elapsed
+            started = stop
+            minute += 1
+    return [dict(min=minute + 1, is_seq=is_seq, r_s=round(reads / sec, 1),
+                 r_mb=round(read_sectors / 2048 / sec, 2), w_s=round(writes / sec, 1),
+                 w_mb=round(write_sectors / 2048 / sec, 2),
+                 w_await=round(write_ms / writes, 2) if writes else 0.0,
+                 util=round(min(100.0, busy_ms / sec / 10), 1))
+            for minute, (sec, reads, read_sectors, writes, write_sectors, write_ms, busy_ms)
+            in sorted(buckets.items())]
+
+
+@contextmanager
+def _sample_iostat(log_path, dev_short, mount_dev, is_seq):
+    timeline = []
+    devices = [dev for dev in dict.fromkeys((dev_short, os.path.basename(mount_dev))) if dev]
+    if not devices:
+        yield timeline
+        return
+    zero = time.monotonic()
+    initial = _parse_diskstats(_read_text("/proc/diskstats"), devices)
+    chosen = next((dev for dev in devices if dev in initial), None)
+    stop = threading.Event()
+    samples = []
+
+    def sample():
+        previous, stamp = initial[chosen], 0.0
+        while True:
+            finished = stop.wait(5)
+            elapsed = time.monotonic() - zero
+            current = _parse_diskstats(_read_text("/proc/diskstats"), devices).get(chosen)
+            if current is not None and elapsed - stamp >= 0.1:
+                delta = tuple(new - old for new, old in zip(current, previous))
+                if all(value >= 0 for value in delta):
+                    samples.append((stamp, elapsed, delta))
+                previous, stamp = current, elapsed
+            if finished:
+                return
+
+    sampler = threading.Thread(target=sample, daemon=True) if chosen else None
+    if sampler:
+        sampler.start()
+    proc = None
+    try:
+        if dev_short and shutil.which("iostat"):
+            with open(log_path, "w", encoding="utf-8") as log:
+                try:
+                    proc = subprocess.Popen(
+                        ["iostat", "-dxmy", dev_short, "5"], stdout=log, stderr=subprocess.STDOUT,
+                        env={**os.environ, "LC_ALL": "C"}, start_new_session=True,
+                    )
+                    _ACTIVE_PROCS.add(proc)
+                except OSError:
+                    pass
+        yield timeline
+    finally:
+        stop.set()
+        if sampler:
+            sampler.join()
+        try:
+            if proc and proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        finally:
+            if proc:
+                _ACTIVE_PROCS.discard(proc)
+        parsed = parse_iostat_minutes(log_path, dev_short, math.inf if is_seq else 0, mount_dev)
+        timeline.extend(parsed or _diskstats_minutes(samples, is_seq))
+
+
+def _endurance_summary(timeline):
+    rates = [_num(point.get("w_mb")) for point in timeline if point.get("is_seq") is True]
+    rates = [rate for rate in rates if rate is not None]
+    initial = rates[:2 if len(rates) >= 4 else 1]
+    steady = rates[-(2 if len(rates) >= 3 else 1):]
+    initial_w_mb = sum(initial) / len(initial) if initial else None
+    steady_w_mb = sum(steady) / len(steady) if steady else None
+    retention = round(steady_w_mb / initial_w_mb * 100.0, 1) if initial_w_mb else None
+    return {
+        "initial_w_mb": round(initial_w_mb, 2) if initial_w_mb is not None else None,
+        "steady_w_mb": round(steady_w_mb, 2) if steady_w_mb is not None else None,
+        "retention_pct": retention,
+        "slc_drop_detected": retention is not None and retention < 65.0 and initial_w_mb >= 100.0,
+    }
 
 
 _ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-_])")
@@ -1046,6 +2113,30 @@ def _shown(value):
     return "—" if value is None or value == "" else str(value)
 
 
+def _storage_summary(topo, plan, zh):
+    media = "Hybrid (SSD+HDD)" if topo.get("effective_media") == "Hybrid" else topo.get("effective_media")
+    layout_labels = {
+        "hybrid_cache": ("混合缓存", "Hybrid cache"), "hybrid_multi": ("混合多盘", "Mixed-media disks"),
+        "multi_disk": ("多盘", "Multiple disks"), "single": ("单盘", "Single disk"),
+        "shared_fs": ("共享文件系统", "Shared filesystem"),
+    }
+    layout = layout_labels.get(topo.get("storage_layout"), ("", ""))[0 if zh else 1]
+    disks = _rows(topo.get("disks"))
+    unmounted = _rows(topo.get("unmounted_disks"))
+    count = f"{len(disks)} {'个设备' if zh else 'disks'}" if disks else ""
+    unmounted_count = f"{len(unmounted)} {'个未挂载' if zh else 'unmounted'}" if unmounted else ""
+    storage = " · ".join(filter(None, (media, layout, count, unmounted_count)))
+    environment = " · ".join(filter(None, (
+        ("非 Root / 共享主机" if zh else "Non-Root / Box") if topo.get("non_root") else "",
+        topo.get("network_mode"), ("缓冲 I/O" if zh else "Buffered I/O") if plan.get("buffered_mode") else "",
+    )))
+    devices = [f"{disk.get('name') or disk.get('dev') or '—'} ({disk.get('media') or '—'})"
+               for disk in disks[:5]]
+    if len(disks) > 5:
+        devices.append(f"+{len(disks) - 5}")
+    return storage, environment, " · ".join(devices)
+
+
 def _sequential(point, plan):
     if isinstance(point.get("is_seq"), bool):
         return point["is_seq"]
@@ -1064,6 +2155,79 @@ def _color_bw(mb):
 
 def _fio_rows(value):
     return [r for r in _rows(value) if r.get("name") and not r.get("error")]
+
+
+_FIO_LABELS = {
+    "RND8K_70_30": "Rand 8 KiB 70/30", "RND16K_70_30": "Rand 16 KiB 70/30",
+    "SEQ128K_50_50": "Seq 128 KiB 50/50", "BUF1M_50_50": "Buffered 1 MiB 50/50",
+    "OLTP_8K_Q32": "OLTP 8 KiB Q32", "WEB_16K_Q8": "Web 16 KiB Q8",
+    "WAL_4K_FSYNC1": "WAL 4 KiB fsync/1", "CONG_4K_FSYNC4": "Rand 4 KiB fsync/4",
+    "PT_SEED_16K_32T": "PT Seed 16 KiB", "PT_HASH_256K_16T": "PT Hash 256 KiB",
+    "BACKUP_64K_16T": "Backup 64 KiB", "BURST_4K_32T": "Burst 4 KiB",
+}
+
+
+def _fio_label(name, include_direction=True):
+    match = re.fullmatch(r"(SEQ1M|RND4K)_([RW])_(Q\d+)", str(name))
+    if match:
+        pattern, direction, depth = match.groups()
+        block = "Seq 1 MiB" if pattern == "SEQ1M" else "Rand 4 KiB"
+        operation = (" Read" if direction == "R" else " Write") if include_direction else ""
+        return f"{block}{operation} {depth}"
+    return _FIO_LABELS.get(name, str(name))
+
+
+def _runtime_line(data, zh):
+    eta = _mapping(data.get("eta_accuracy"))
+    estimated = _num(eta.get("estimated_min", _mapping(data.get("plan")).get("est_total_min")))
+    actual = _num(eta.get("actual_min", data.get("elapsed_min")))
+    if estimated is not None and actual is not None:
+        label = "预计 / 实际" if zh else "Estimated vs Actual"
+        unit = "分钟" if zh else "min"
+        return f"{label} · {estimated:.2f} / {actual:.2f} {unit}"
+    if actual is not None:
+        return f"实际耗时 · {actual:.2f} 分钟" if zh else f"Elapsed · {actual:.2f} min"
+    return ""
+
+
+def _phase_summary_line(data, zh):
+    timings = _mapping(data.get("phase_timings"))
+    if not timings:
+        return ""
+    def seconds(phase):
+        return _num(timings.get(phase)) or 0
+    labels = ("磁盘", "网络/IP", "CPU") if zh else ("Disk", "Net/IP", "CPU")
+    disk = sum(seconds(phase) for phase in ("ioping", *FIO_JOB_COUNTS, "sustained_a", "sustained_b", "meta"))
+    groups = zip(labels, (disk, max(seconds("network"), seconds("ip_quality")), seconds("geekbench")))
+    return " · ".join(f"{label} {duration:.1f}s" for label, duration in groups if duration > 0)
+
+
+def _platform_display(probe):
+    state = probe.get("state")
+    if state not in ("pass", "restricted", "denied"):
+        ok = probe.get("ok")
+        state = "pass" if ok is True else "denied" if ok is False else "unknown"
+    mark = {"pass": "✔", "restricted": "◐", "denied": "✘", "unknown": "—"}[state]
+    label = f"{mark} {_shown(probe.get('service'))}"
+    if state in ("restricted", "denied"):
+        detail = probe.get("detail")
+        if not detail and probe.get("code") is not None:
+            detail = f"HTTP {probe['code']}"
+        if detail:
+            label += f" ({detail})"
+    return state, label
+
+
+def _retention_line(sus, zh):
+    summary = _mapping(sus.get("summary"))
+    retention = _num(summary.get("retention_pct"))
+    if retention is None:
+        return ""
+    label = "稳态写入保留率" if zh else "Steady-State Retention"
+    line = f"{label} · {retention:.1f}%"
+    if summary.get("slc_drop_detected"):
+        line += " · SLC 缓存速降" if zh else " · SLC drop detected"
+    return line
 
 
 def build_sections(data, lang=None, site_url=None):
@@ -1096,15 +2260,23 @@ def build_sections(data, lang=None, site_url=None):
                 vals = [_num(row.get(f"{direction}_{percentile}_ms")) for direction in ("r", "w")]
                 tails.append(_pad_vis(_fmt(max((v for v in vals if v is not None), default=None), 2, "ms"), 9, "right"))
             col = _color_bw(max(bw_r or 0, bw_w or 0))
-            lines.append(f"{C_CYN}{_pad_vis(str(row['name']), 22)}{C_RST} {col}{_pad_vis(rs, 24)} {_pad_vis(ws, 24)}{C_RST} {' '.join(tails)}")
+            lines.append(f"{C_CYN}{_pad_vis(_fio_label(row['name']), 22)}{C_RST} {col}{_pad_vis(rs, 24)} {_pad_vis(ws, 24)}{C_RST} {' '.join(tails)}")
         return lines
 
+    algorithm = L["algo_line"].format(gb=_shown(p.get("stress_file_gb")), mins=_shown(p.get("budget_total_min")))
+    runtime = _runtime_line(data, lang == "zh")
+    phase_summary = _phase_summary_line(data, lang == "zh")
+    zh = lang == "zh"
+    storage, environment, devices = _storage_summary(t, p, zh)
     sec_overview = [
         "+" * 80,
         f"               {C_B}{L['title']}: {C_CYN}{_shown(t.get('masked_ip'))}{C_RST}",
         f"               {C_U}https://github.com/arimrs/DiskQuality{C_RST}",
         f"                bash <(curl -sL {s_url})",
         f"     {L['time_ver'].format(t=_shown(data.get('report_time')), v=_shown(data.get('version')))}",
+        f"     {algorithm}",
+        *([f"     {runtime}"] if runtime else []),
+        *([f"     {phase_summary}"] if phase_summary else []),
         "+" * 80, L["s1"], f"{C_YEL}{L['grp_hw']}{C_RST}",
         kv("k_virt", f"{_shown(t.get('virt'))} · {str(t.get('profile') or 'vps').upper()} ({_shown(t.get('arch'))})"),
         kv("k_os", _shown(t.get("os"))),
@@ -1115,6 +2287,9 @@ def build_sections(data, lang=None, site_url=None):
         kv("k_dev", fields("dev_val", t, dev="mount_dev", fs="fs_type", rota="rotational", sched="scheduler")),
         kv("k_cache", fields("cache_val", {**t, "trim": L["trim_yes"] if t.get("trim_supported") else L["trim_no"] if "trim_supported" in t else "—"}, wc="write_cache", ra="read_ahead_kb", sec="sector", trim="trim")),
         kv("k_spec", fields("spec_val", {"ioengine": "libaio", "direct": 1, **p}, sgb="stress_file_gb", mgb="matrix_file_gb", ioe="ioengine", dir="direct"), C_YEL),
+        *([f"{C_CYN}{_pad_vis('存储布局' if zh else 'Storage layout', 32)}{C_GRN}{storage}{C_RST}"] if storage else []),
+        *([f"{continuation}{devices}"] if devices and (t.get("multi_disk_detected") or t.get("hybrid_detected")) else []),
+        *([f"{C_CYN}{_pad_vis('运行环境' if zh else 'Environment', 32)}{C_GRN}{environment}{C_RST}"] if environment else []),
         "", f"{C_YEL}{L['grp_eval']}{C_RST}",
     ]
     d_sc = _mapping(_module(data, "disk_score"))
@@ -1141,13 +2316,18 @@ def build_sections(data, lang=None, site_url=None):
         sec_overview.append(kv("k_gb", scores, ver=gb.get("version") or "Geekbench"))
         if gb.get("url"):
             sec_overview.append(kv("k_gb_url", f"{C_U}{gb['url']}"))
+        if gb.get("note"):
+            sec_overview.append(f"{continuation}{C_YEL}{gb['note']}{C_RST}")
     else:
         sec_overview.append(kv("k_gb_skip", skip))
     sec_overview += ["", L["s2"]]
     io = _mapping(_module(data, "ioping"))
     if io:
-        sec_overview.extend(kv(lbl, _shown(io.get(key))) for lbl, key in (
-            ("k_seek", "direct_seek"), ("k_cread", "cached_read"), ("k_swrite", "sync_write")))
+        for lbl, key in (("k_seek", "direct_seek"), ("k_cread", "cached_read"), ("k_swrite", "sync_write")):
+            value = _shown(io.get(key))
+            if key == "direct_seek" and io.get("direct_seek_direct") is False:
+                value += " · " + ("缓冲 I/O" if zh else "Buffered I/O")
+            sec_overview.append(kv(lbl, value))
     else:
         sec_overview.append(kv("k_res", skip))
 
@@ -1175,6 +2355,10 @@ def build_sections(data, lang=None, site_url=None):
     if ms and not ms.get("error"):
         sec_endurance.append(kv("k_mix", fields("mix_val", ms, rbw="r_bw_mbs", riops="r_iops",
                                                wbw="w_bw_mbs", wiops="w_iops", p99="w_p99_ms"), C_YEL))
+    retention = _retention_line(sus, lang == "zh")
+    if retention:
+        color = C_YEL if _mapping(sus.get("summary")).get("slc_drop_detected") else C_GRN
+        sec_endurance.append(f"{color}{retention}{C_RST}")
     timeline = _rows(sus.get("timeline"))
     if timeline:
         write_rates = (_num(pt.get("w_mb")) for pt in timeline)
@@ -1228,17 +2412,25 @@ def build_sections(data, lang=None, site_url=None):
         risk_colors = {"low": C_BG_GRN, "mid": C_BG_YEL, "high": C_BG_RED}
         tier, risk = _shown(ipq.get("composite_tier")), _shown(ipq.get("risk"))
         port25, bl_hits = ipq.get("port25_open"), ipq.get("dnsbl_hits")
-        bl_tot = _shown(ipq.get("dnsbl_total", 3))
+        bl_tot = ipq.get("dnsbl_total", 3)
+        checked = ipq.get("dnsbl_checked")
+        bl_count = checked if isinstance(checked, int) else bl_tot
+        dns_notes = ipq.get("dnsbl_skipped") or []
         p25 = (f"{C_BG_GRN} ✔ {L['p25_ok']} " if port25 is True else
                f"{C_BG_RED} ✘ {L['p25_no']} " if port25 is False else "—") + C_RST
         dnsbl = "—"
-        if isinstance(bl_hits, list):
-            dnsbl = (f"{C_BG_RED} ✘ {len(bl_hits)}/{bl_tot} ({','.join(map(str, bl_hits))}) " if bl_hits else
-                     f"{C_BG_GRN} ✔ 0/{bl_tot} {'无命中' if lang == 'zh' else 'Clean'} ") + C_RST
+        if isinstance(bl_hits, list) and bl_count:
+            dnsbl = (f"{C_BG_RED} ✘ {len(bl_hits)}/{bl_count} ({','.join(map(str, bl_hits))}) " if bl_hits else
+                     f"{C_BG_GRN} ✔ 0/{bl_count} {'无命中' if lang == 'zh' else 'Clean'} ") + C_RST
+        if isinstance(checked, int):
+            dnsbl += f" · {checked}/{bl_tot} " + ("已查" if lang == "zh" else "checked")
+        if dns_notes:
+            dnsbl += (" · 跳过 " if lang == "zh" else " · Skipped ") + ", ".join(map(str, dns_notes))
+        identity = " · ".join(str(ipq[k]) for k in ("ip_family", "type_consensus") if ipq.get(k))
         sec_netip += [
             f"{C_YEL}{L['grp_ip_base']}{C_RST}",
             kv("k_asn", f"{_shown(im.get('asn'))} ({_shown(im.get('org'))}) · {_shown(im.get('location'))}"),
-            kv("k_ipattr", f"{_shown(im.get('native_type'))} · ip-api: {_shown(im.get('hosting'))}", C_YEL),
+            kv("k_ipattr", identity or f"{_shown(im.get('native_type'))} · ip-api: {_shown(im.get('hosting'))}", C_YEL),
             kv("k_ping0", _shown(im.get("ping0_geo"))),
             kv("k_p25", p25), kv("k_dnsbl", dnsbl),
             "", f"{C_YEL}{L['grp_ip_risk']}{C_RST}",
@@ -1250,15 +2442,17 @@ def build_sections(data, lang=None, site_url=None):
         for i in range(0, len(srcs), 3):
             part = " | ".join(srcs[i:i + 3])
             sec_netip.append(kv("k_risk_src", part) if i == 0 else f"{continuation}{C_GRN}{part}{C_RST}")
+        tally = f"{_shown(ipq.get('denied_count'))}/{_shown(ipq.get('total_probes'))}"
+        if isinstance(ipq.get("restricted_count"), int):
+            tally += f" · ◐ {ipq['restricted_count']}"
         sec_netip += ["", f"{C_YEL}{L['grp_ip_plat']}{C_RST}",
-                      kv("k_deny", f" {_fmt(ipq.get('denial_pct'), 1, '%')} ({_shown(ipq.get('denied_count'))}/{_shown(ipq.get('total_probes'))}) {L.get(f'risk_{risk}', risk)} ", risk_colors.get(risk, C_BG_YEL))]
+                      kv("k_deny", f" {_fmt(ipq.get('denial_pct'), 1, '%')} ({tally}) {L.get(f'risk_{risk}', risk)} ", risk_colors.get(risk, C_BG_YEL))]
         probes = []
+        colors = {"pass": C_GRN, "restricted": C_YEL, "denied": C_RED, "unknown": C_RST}
         for pr in _rows(ipq.get("probes")):
-            name, ok = _shown(pr.get("service")), pr.get("ok")
-            probes.append(f"{C_BG_GRN} ✔ {name} {C_RST}" if ok is True else
-                          f"{C_BG_RED} ✘ {name}({_shown(pr.get('code'))}) {C_RST}" if ok is False else
-                          f" — {name} ")
-        sec_netip.extend("  " + "  ".join(probes[i:i + 5]) for i in range(0, len(probes), 5))
+            state, display = _platform_display(pr)
+            probes.append(f"{colors[state]}{_pad_vis(display, 32)}{C_RST}")
+        sec_netip.extend("  " + "  ".join(probes[i:i + 3]).rstrip() for i in range(0, len(probes), 3))
     else:
         sec_netip.append(kv("k_res", skip))
 
@@ -1570,6 +2764,11 @@ def _card_endurance(svg, x, y, sus, plan, zh):
     for i, (label, color) in enumerate(badges):
         svg.pill(x + 19 + i * 150, y + 47, 142, label, color)
 
+    retention = _retention_line(sus, zh)
+    if retention:
+        color = _CARD_AMBER if _mapping(sus.get("summary")).get("slc_drop_detected") else _CARD_GREEN
+        svg.text(x + 374, y + 100, retention, 310, 11, color, 650)
+
     points = _rows(sus.get("timeline"))
     series = [[_num(p.get(key)) for p in points] for key in ("w_mb", "w_await")]
     if not any(v is not None for values in series for v in values):
@@ -1642,19 +2841,19 @@ def _card_workloads(svg, x, y, rows, zh):
 def _preview_workloads(data):
     matrix = {str(r["name"]): r for r in _fio_rows(_module(data, "matrix"))}
     conc = {str(r["name"]): r for r in _fio_rows(_module(data, "concurrency"))}
-    jobs = [(matrix, f"{name}_{direction}_{depth}", f"{name} {depth}", (direction,))
+    jobs = [(matrix, f"{name}_{direction}_{depth}", (direction,))
             for name, depths in (("SEQ1M", ("Q32", "Q1")), ("RND4K", ("Q1", "Q64")))
             for depth in depths for direction in ("R", "W")]
-    jobs.extend((conc, name, name, directions) for name, directions in (
+    jobs.extend((conc, name, directions) for name, directions in (
         ("PT_SEED_16K_32T", ("R",)), ("BACKUP_64K_16T", ("R", "W"))))
     rows = []
-    for source, key, label, directions in jobs:
+    for source, key, directions in jobs:
         row = source.get(key, {})
         for direction in directions:
             prefix = direction.lower()
             values = tuple(_num(row.get(f"{prefix}_{metric}")) for metric in ("bw_mbs", "iops", "p99_ms"))
             if any(v is not None and v > 0 for v in values):
-                rows.append((label, direction, *values))
+                rows.append((_fio_label(key, include_direction=False), direction, *values))
     return rows
 
 
@@ -1686,14 +2885,13 @@ def _card_connectivity(svg, x, y, hubs, downloads, ipq, zh):
             svg.pill(x + 20 + i * 250, y + 8, 238,
                      f"{_shown(dl.get('name'))} · {_fmt(dl.get('mbs'), 2, ' MB/s')}")
         y += 59
-    probes = {str(p.get("service")): p.get("ok") for p in _rows(ipq.get("probes"))}
+    probes = {str(p.get("service")): p for p in _rows(ipq.get("probes"))}
     if probes:
         svg.text(x + 20, y, "平台可达性" if zh else "PLATFORM REACHABILITY", 250, 11)
+        colors = {"pass": "#6ee7a1", "restricted": _CARD_AMBER, "denied": "#fb7185", "unknown": _CARD_MUTED}
         for i, (service, _) in enumerate(UNLOCK_PROBES):
-            state = probes.get(service)
-            mark, color = ("✔", "#6ee7a1") if state is True else ("✘", "#fb7185") if state is False else ("—", _CARD_MUTED)
-            svg.pill(x + 18 + (i % 5) * 101, y + 10 + (i // 5) * 29, 96,
-                     f"{mark} {service}", color, 9.5)
+            state, label = _platform_display(probes.get(service, {"service": service}))
+            svg.pill(x + 18 + (i % 2) * 256, y + 10 + (i // 2) * 29, 245, label, colors[state], 11)
     if not hubs and not downloads and not probes:
         svg.text(x + 20, y, "未测 / 未包含" if zh else "Skipped / Not Included", 500)
 
@@ -1714,8 +2912,12 @@ def render_visual_card_svg(data, lang=None, site_url=None):
     analytics_h = 360 if has_radar or _rows(sus.get("timeline")) else 142 if sus else 108
     perf_h = max(111, 92 + 25 * len(rows),
                  90 + 23 * len(hubs) + (10 if hubs else 0) + (59 if downloads else 0)
-                 + (64 if _rows(ipq.get("probes")) else 0))
-    analytics_y = 409
+                 + (143 if _rows(ipq.get("probes")) else 0))
+    storage, environment, devices = _storage_summary(t, plan, zh)
+    if not (t.get("multi_disk_detected") or t.get("hybrid_detected")):
+        devices = ""
+    storage_h = 78 if devices else 55 if storage or environment else 0
+    analytics_y = 409 + (storage_h + 16 if storage_h else 0)
     perf_y = analytics_y + analytics_h + 16
     meta_y = perf_y + perf_h + 16
     meta_h = (105 if meta and life else 83) if meta or life else 0
@@ -1765,6 +2967,12 @@ def render_visual_card_svg(data, lang=None, site_url=None):
     if free_fraction > 0:
         svg.rect(595 + 558 * fractions[0], 122, 558 * free_fraction, 7, _CARD_CYAN, 3.5)
     svg.text(595, 159, data.get("report_time"), 550, 12)
+    runtime = _runtime_line(data, zh)
+    if runtime:
+        svg.text(595, 177, runtime, 550, 11, _CARD_CYAN)
+    phase_summary = _phase_summary_line(data, zh)
+    if phase_summary:
+        svg.text(44, 177, phase_summary, 505, 11)
 
     labels = ("硬盘综合评分", "超售指数 ↓", "CPU Geekbench", "IP 综合风控 ↓") if zh else (
         "Disk Composite Score", "Overselling Index ↓", "CPU Geekbench", "IP Composite Risk ↓")
@@ -1799,7 +3007,7 @@ def render_visual_card_svg(data, lang=None, site_url=None):
             svg.text(865, y, _fmt(value, 0), 95, 15, _CARD_INK, 720, "end")
             svg.bar(628, y + 7, 237, _scale_fraction(value, max(1, *(v or 0 for v in gb_scores))), color)
     else:
-        svg.text(628, 299, skipped, 236)
+        svg.text(628, 299, gb.get("note") or skipped, 236, 11)
     risk = _num(ipq.get("composite_risk"))
     risk_color = _CARD_ROSE if risk is not None and risk > 55 else _CARD_AMBER if risk is not None and risk > 25 else _CARD_GREEN
     if ipq:
@@ -1814,9 +3022,9 @@ def render_visual_card_svg(data, lang=None, site_url=None):
         hosting = str(ip_meta.get("hosting") or "")
         if hosting.lower() in ("datacenter", "hosting"):
             hosting = "机房" if zh else "DC"
-        identity = native
-        if hosting and hosting not in native:
-            identity = " · ".join(part for part in (native, hosting) if part)
+        identity = " · ".join(str(ipq[k]) for k in ("ip_family", "type_consensus") if ipq.get(k))
+        if not identity:
+            identity = " · ".join(part for part in (native, hosting if hosting not in native else "") if part)
         if identity:
             svg.pill(1025, 256, 137, identity, _CARD_VIOLET, 10)
         tier = ipq.get("composite_tier")
@@ -1826,10 +3034,28 @@ def render_visual_card_svg(data, lang=None, site_url=None):
         svg.pill(1025, 306, 137, f"Port 25 · {port_label}",
                  _CARD_ROSE if port is False else _CARD_GREEN if port is True else _CARD_MUTED, 10)
         hits = ipq.get("dnsbl_hits")
-        dns = f"{len(hits)}/{_shown(ipq.get('dnsbl_total', 3))}" if isinstance(hits, list) else "—"
+        checked = ipq.get("dnsbl_checked")
+        total_zones = ipq.get("dnsbl_total", 3)
+        hit_count = checked if isinstance(checked, int) else total_zones
+        dns = f"{len(hits)}/{hit_count}" if isinstance(hits, list) and hit_count else "—"
         svg.pill(1025, 336, 137, f"DNSBL · {dns}", _CARD_ROSE if hits else _CARD_MUTED)
+        if isinstance(checked, int):
+            coverage = f"{checked}/{total_zones} " + ("已查" if zh else "checked")
+            svg.text(1028, 373, coverage, 134, 10)
+        if ipq.get("dnsbl_skipped"):
+            note = ", ".join(map(str, ipq["dnsbl_skipped"]))
+            svg.text(920, 387, ("跳过 " if zh else "Skipped ") + note, 240, 10, _CARD_AMBER)
     else:
         svg.text(920, 299, skipped, 236)
+
+    if storage_h:
+        svg.panel(24, 409, 1152, storage_h)
+        svg.text(44, 442, "存储布局" if zh else "Storage layout", 128, 13, _CARD_INK, 700)
+        svg.text(175, 442, storage, 580, 13, _CARD_VIOLET if t.get("hybrid_detected") else _CARD_CYAN, 650)
+        if environment:
+            svg.text(1153, 442, environment, 390, 13, _CARD_AMBER if plan.get("buffered_mode") else _CARD_MUTED, anchor="end")
+        if devices:
+            svg.text(175, 466, devices, 970, 11)
 
     svg.panel(24, analytics_y, 432, analytics_h)
     svg.text(44, analytics_y + 32, "六维硬盘雷达" if zh else "6-Axis Disk Radar", 382, 17, _CARD_INK, 750)
@@ -1889,47 +3115,109 @@ def render_visual_card_svg(data, lang=None, site_url=None):
 def thorough_cleanup(work_dir, target_dir="/", do_trim=False):
     """Thoroughly terminate any lingering workers, remove all temporary files/dirs, and optionally TRIM."""
     _kill_all_active_procs()
-    q_work = shlex.quote(work_dir)
-    q_target = shlex.quote(target_dir)
-    try:
-        subprocess.run(f"pkill -9 -f {q_work} 2>/dev/null || true", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-    except Exception:
-        pass
     for _ in range(3):
         if not os.path.exists(work_dir):
             break
         shutil.rmtree(work_dir, ignore_errors=True)
         if os.path.exists(work_dir):
-            try:
-                subprocess.run(f"rm -rf {q_work} 2>/dev/null || true", shell=True, timeout=10)
-            except Exception:
-                pass
             time.sleep(0.2)
     try:
-        subprocess.run("sync 2>/dev/null || true", shell=True, timeout=10)
-        if do_trim:
-            subprocess.run(f"fstrim {q_target} 2>/dev/null || true", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-    except Exception:
+        if do_trim and _is_root() and shutil.which("fstrim"):
+            subprocess.run(["fstrim", target_dir], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _file_size(path):
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _measure_probe_speed(work_dir):
+    path = os.path.join(work_dir, ".py_probe.bin")
+    mib = 1024**2
+    written = 64
+    try:
+        with mmap.mmap(-1, mib) as block:
+            block[:] = os.urandom(mib)
+            for direct in (True, False):
+                try:
+                    with _io_file(path, os.O_CREAT | os.O_TRUNC | os.O_RDWR, direct) as fd:
+                        started = time.perf_counter()
+                        for offset in range(0, written * mib, mib):
+                            block[:8] = offset.to_bytes(8, "little")
+                            _write_at(fd, block, offset)
+                        os.fdatasync(fd) if hasattr(os, "fdatasync") else os.fsync(fd)
+                        write_mbs = written / max(time.perf_counter() - started, 0.001)
+                        if not direct and hasattr(os, "posix_fadvise"):
+                            try:
+                                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                            except OSError:
+                                pass
+                        started = time.perf_counter()
+                        for offset in range(0, written * mib, mib):
+                            _read_at(fd, block, offset, direct)
+                        read_mbs = written / max(time.perf_counter() - started, 0.001)
+                    return round(write_mbs, 1), round(read_mbs, 1)
+                except OSError:
+                    continue
+        return 150.0, 150.0
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
+def _work_dir(target, pid):
+    import pwd
+    uid = os.getuid()
+    try:
+        user = pwd.getpwuid(uid).pw_name
+    except KeyError:
+        user = str(uid)
+    user_safe = re.sub(r"[^a-zA-Z0-9_-]", "_", user)
+    return os.path.join(target, f".diskquality_work_{user_safe}_{pid}")
+
+
+def _launcher_work_dir(target, pid):
+    work_dir = _work_dir(target, pid)
+    if pid != os.getppid():
+        raise ValueError("Benchmark workspace PID does not match launcher")
+    stat = os.lstat(work_dir)
+    if os.path.islink(work_dir) or not os.path.isdir(work_dir) or stat.st_uid != os.getuid() or stat.st_mode & 0o077:
+        raise ValueError(f"Unsafe benchmark workspace: {work_dir}")
+    return work_dir
+
+
+def _warn_disk_usage(plan, lang):
+    if plan["high_usage_warning"]:
+        message = (f"[Disk space] {plan['disk_used_pct']:.1f}% used. Endurance file capped at "
+                   f"{plan['stress_file_gb']} GiB." if lang == "en" else
+                   f"[磁盘空间] 已用 {plan['disk_used_pct']:.1f}%，持久压测文件上限 {plan['stress_file_gb']} GiB。")
+        print(f"{C_YEL}{message}{C_RST}", file=sys.stderr, flush=True)
 
 
 def run_benchmark_cli(args):
     lang = args.lang.lower() if args.lang.lower() in ("zh", "en") else "zh"
     L = I18N[lang]
-    work_dir = os.path.join(args.target.rstrip("/") or "/", ".diskquality_work")
-    t_start = time.time()
+    work_pid = getattr(args, "work_pid", None)
+    work_dir = _work_dir(args.target, work_pid or os.getpid())
+    _space_limits(args.target, not _is_root())
+    if work_pid:
+        work_dir = _launcher_work_dir(args.target, work_pid)
+    else:
+        os.mkdir(work_dir, mode=0o700)
+    t_start = time.perf_counter()
     tz = timezone(timedelta(hours=8))
     start_str = datetime.now(tz).strftime("%Y-%m-%d %H:%M:%S (Taipei Time)")
 
-    # 1. Thorough pre-test cleanup & signal/exit trap (ensures zero leftover files even on Ctrl+C)
-    thorough_cleanup(work_dir, args.target, do_trim=False)
     cleaned_flag = {"done": False}
 
     def _emergency_cleanup(from_signal=False):
         if cleaned_flag["done"]:
             return
         cleaned_flag["done"] = True
-        thorough_cleanup(work_dir, args.target, do_trim=from_signal)
+        thorough_cleanup(work_dir, args.target)
         if from_signal:
             if lang == "en":
                 print(f"\n{C_YEL}[Abort Cleanup] Interrupted — terminated all benchmark workers & thoroughly removed {work_dir} (´• ω •`){C_RST}", flush=True)
@@ -1943,19 +3231,8 @@ def run_benchmark_cli(args):
         except Exception:
             pass
 
-    # 2. Pre-test disk space scan (abort if usage > 65%)
-    usage = shutil.disk_usage(args.target)
-    used_pct = (usage.used * 100.0 / usage.total) if usage.total > 0 else 0.0
-    if used_pct > 65.0:
-        if lang == "en":
-            print(f"{C_RED}[Abort] Disk usage is {used_pct:.1f}% (> 65%). Insufficient disk space, benchmark automatically cancelled (；′⌒`){C_RST}", flush=True)
-        else:
-            print(f"{C_RED}[终止] 当前硬盘占用 {used_pct:.1f}% (> 65%)，硬盘空间不足，已自动取消运行 (；′⌒`){C_RST}", flush=True)
-        sys.exit(1)
-
-    os.makedirs(work_dir, exist_ok=True)
     sel = {k: getattr(args, k).lower() == "y" for k in ("ioping", "matrix", "prod", "concurrency", "sustained", "network", "ip_quality", "meta")}
-    gb_mode = (getattr(args, "geekbench", "gb5") or "skip").lower()
+    gb_mode = (getattr(args, "geekbench", "gb6") or "skip").lower()
     if gb_mode not in ("gb5", "gb6"):
         gb_mode = "skip"
 
@@ -1968,230 +3245,244 @@ def run_benchmark_cli(args):
         "(≧▽≦)/", "ヾ(≧▽≦*)o", "(●'◡'●)", "ヽ(•̀ω•́ )ゝ",
     )
 
-    plan = calc_adaptive_plan(args.target, args.minutes)
-    topo = collect_system_topology(args.target, forced_profile=getattr(args, "profile", "auto"))
-    ioe, io_direct = probe_fio_capabilities(work_dir)
-    plan["ioengine"] = ioe
-    plan["direct"] = io_direct
-    prof = topo.get("profile", "vps")
-    if prof == "dedicated":
-        plan["matrix_file_gb"] = min(8.0, max(plan["matrix_file_gb"], 4.0))
-        plan["stress_file_gb"] = min(plan["stress_file_gb"], 2000.0)
-    elif prof == "container":
-        plan["matrix_file_gb"] = min(plan["matrix_file_gb"], 2.0)
-
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        public_ips = tuple(pool.map(_detect_public_ip, ("-4", "-6")))
+    public_ip = public_ips[0] or public_ips[1]
+    network_env = detect_network_environment(public_ip, None, public_ips=public_ips)
+    topo = collect_system_topology(args.target, forced_profile=args.profile, public_ip=public_ip, network_env=network_env)
+    ioe, io_direct = probe_fio_capabilities(work_dir) if any(
+        sel[k] for k in (*FIO_JOB_COUNTS, "sustained")) else ("libaio", 1)
+    prof = topo["profile"]
+    probe_w = args.probe_write_mbs
+    probe_r = args.probe_read_mbs
+    if not math.isfinite(probe_w) or probe_w <= 0.0:
+        probe_w, probe_r = _measure_probe_speed(work_dir)
+    plan = calc_adaptive_plan(args.target, args.minutes, probe_w, profile=prof,
+                              probe_read_mbs=probe_r if math.isfinite(probe_r) and probe_r > 0 else None)
+    if not work_pid:
+        _warn_disk_usage(plan, lang)
+        if topo["non_root"]:
+            print("Non-Root / Box Mode" if lang == "en" else "非 Root / 共享主机模式（Non-Root / Box）", flush=True)
+    plan.update(ioengine=ioe, direct=io_direct, buffered_mode=io_direct == 0)
     rt, msz = plan["matrix_item_sec"], plan["matrix_file_gb"]
-    probe_w = float(getattr(args, "probe_write_mbs", 0.0) or 0.0)
-    if probe_w <= 0.0:
-        # Fast 1s 64MB fallback write probe if invoked directly without run.sh
-        pf = os.path.join(work_dir, ".py_probe.bin")
-        t0_p = time.perf_counter()
-        try:
-            blk = b"\x00" * (1024 * 1024)
-            with open(pf, "wb") as f:
-                for _ in range(64): f.write(blk)
-                f.flush(); os.fsync(f.fileno())
-            probe_w = round(64.0 / max(time.perf_counter() - t0_p, 0.01), 1)
-        except Exception:
-            probe_w = 150.0
-        finally:
-            try: os.remove(pf)
-            except Exception: pass
+    ramp = _fio_ramp(rt)
+    job_weight = rt + ramp + 1.8
+    pending = _phase_estimates(plan, int(topo["cpu_cores"]), sel, gb_mode)
+    initial_total_est_sec = _remaining_seconds(pending)
+    plan["est_total_min"] = round(initial_total_est_sec / 60.0, 2)
+    phase_timings = dict.fromkeys(pending, 0.0)
+    done_weight, remaining_est_sec = 0.0, initial_total_est_sec
+    fio_phases = {*FIO_JOB_COUNTS, "sustained_a", "sustained_b"}
+    fio_actual, fio_expected, fio_scale = 0.0, 0.0, 1.0
+    write_mbs = probe_w
 
-    def _calc_phase_secs(w_mbs):
-        w = max(10.0, float(w_mbs or 150.0))
-        m_alloc = min(150.0, (msz * 1024.0) / w)
-        s_alloc = min(120.0, ((plan["stress_file_gb"] * 1024.0) / w) * 0.12)
-        return {
-            "topo": 3.0,
-            "ioping": 12.0 if sel["ioping"] else 0.0,
-            "matrix_first": (rt + m_alloc) if sel["matrix"] else 0.0,
-            "matrix_each": float(rt) if sel["matrix"] else 0.0,
-            "prod_each": float(rt) if sel["prod"] else 0.0,
-            "conc_each": float(rt) if sel["concurrency"] else 0.0,
-            "sust_a": (plan["sustained_seq_sec"] + s_alloc) if sel["sustained"] else 0.0,
-            "sust_b": float(plan["sustained_mix_sec"]) if sel["sustained"] else 0.0,
-            "network": 22.0 if sel["network"] else 0.0,
-            "ip_quality": 18.0 if sel["ip_quality"] else 0.0,
-            "meta": (35.0 if w < 120.0 else 12.0) if sel["meta"] else 0.0,
-            "geekbench": 180.0 if gb_mode != "skip" else 0.0,
-            "cleanup": 4.0,
-        }
+    def finish(durations, step_weight=None):
+        nonlocal done_weight, remaining_est_sec, fio_actual, fio_expected, fio_scale
+        before = _remaining_seconds(pending)
+        for phase, elapsed in durations.items():
+            phase_timings[phase] += elapsed
+            expected = pending[phase] if step_weight is None else step_weight
+            pending[phase] = max(0.0, pending[phase] - expected)
+            if phase in fio_phases and elapsed > 0:
+                fio_actual += elapsed
+                fio_expected += expected
+                ratio = max(0.75, min(1.35, fio_actual / fio_expected))
+                fio_scale = 0.6 * fio_scale + 0.4 * ratio
+        remaining = dict(pending)
+        if remaining["sustained_a"]:
+            # The write job stays time-based. Adjust its setup allowance as the working set changes.
+            remaining["sustained_a"] += 5.0 * (max(0.75, min(1.35, probe_w / write_mbs)) - 1.0)
+        if remaining["meta"]:
+            remaining["meta"] = _meta_estimate(write_mbs)
+        for phase in fio_phases:
+            remaining[phase] *= fio_scale
+        done_weight += before - _remaining_seconds(pending)
+        remaining_est_sec = _remaining_seconds(remaining)
 
-    psec = _calc_phase_secs(probe_w)
-    total_est_sec = (
-        psec["topo"] + psec["ioping"]
-        + (psec["matrix_first"] + psec["matrix_each"] * 13 if sel["matrix"] else 0.0)
-        + (psec["prod_each"] * 4 if sel["prod"] else 0.0)
-        + (psec["conc_each"] * 4 if sel["concurrency"] else 0.0)
-        + psec["sust_a"] + psec["sust_b"]
-        + psec["network"] + psec["ip_quality"] + psec["meta"] + psec["geekbench"] + psec["cleanup"]
-    )
-    eta_state = {"done_sec": 0.0, "total_sec": max(1.0, total_est_sec), "w_mbs": probe_w}
+    def format_eta(seconds):
+        minutes, seconds = divmod(max(0, round(seconds)), 60)
+        return f"{minutes}m {seconds:02d}s" if minutes else f"{seconds}s"
 
-    def _fmt_eta(rem_s):
-        rem_s = max(0, int(round(rem_s)))
-        if rem_s == 0:
-            return "0s"
-        mm, ss = divmod(rem_s, 60)
-        return f"{mm}m{ss:02d}s" if mm > 0 else f"{ss}s"
-
-    def show_bar(msg_zh, msg_en, advance_sec=0.0, suffix="", force_100=False):
-        eta_state["done_sec"] = min(eta_state["total_sec"], eta_state["done_sec"] + max(0.0, float(advance_sec)))
-        if force_100:
-            pct = 100
-            rem_s = 0.0
-        else:
-            pct = min(99, int(round(eta_state["done_sec"] * 100.0 / max(1.0, eta_state["total_sec"]))))
-            rem_s = max(0.0, eta_state["total_sec"] - eta_state["done_sec"])
-        filled = int(round(24 * pct / 100.0))
+    def show_bar(msg_zh, msg_en, suffix="", force_100=False):
+        pct = 100 if force_100 else min(99, round(done_weight * 100.0 / initial_total_est_sec))
+        filled = round(24 * pct / 100.0)
         bar = "█" * filled + "░" * (24 - filled)
         ts = datetime.now(tz).strftime("%H:%M:%S")
         msg = msg_en if lang == "en" else msg_zh
         tail = f" {suffix}" if suffix else ""
-        eta_str = f" · ETA ~{_fmt_eta(rem_s)}" if not force_100 else " · ETA 0s"
-        print(f"{C_CYN}[{ts}]{C_RST} {C_GRN}[{bar}]{C_RST} {C_YEL}{pct:3d}%{C_RST}{C_CYN}{eta_str:<15}{C_RST} | {msg}{tail}", flush=True)
+        eta_str = " · ETA 0s" if force_100 else f" · ETA ~{format_eta(remaining_est_sec)}"
+        print(f"{C_CYN}[{ts}]{C_RST} {C_GRN}[{bar}]{C_RST} {C_YEL}{pct:3d}%{C_RST}{C_CYN}{eta_str:<18}{C_RST} | {msg}{tail}", flush=True)
 
+    def timed(function, *values):
+        started = time.perf_counter()
+        result = function(*values)
+        return result, time.perf_counter() - started
+
+    finish({"topo": time.perf_counter() - t_start})
     show_bar(
-        f"预热测速 {probe_w:.1f} MB/s · {prof.upper()} ({topo['virt']}/{topo['arch']}) · 总预计 ~{_fmt_eta(eta_state['total_sec'])}",
-        f"Probe {probe_w:.1f} MB/s · {prof.upper()} ({topo['virt']}/{topo['arch']}) · Total ETA ~{_fmt_eta(eta_state['total_sec'])}",
-        advance_sec=psec["topo"],
+        f"预热测速 {probe_w:.1f} MB/s · {prof.upper()} ({topo['virt']}/{topo['arch']}) · 总预计 ~{format_eta(initial_total_est_sec)}",
+        f"Probe {probe_w:.1f} MB/s · {prof.upper()} ({topo['virt']}/{topo['arch']}) · Total ETA ~{format_eta(initial_total_est_sec)}",
     )
 
     ioping_res = None
     if sel["ioping"]:
-        show_bar("正在运行底层延迟基线测试 (ioping)...", "Running latency baseline (ioping)...", advance_sec=0)
-        ioping_res = run_ioping_tests(work_dir)
-        show_bar("底层延迟基线测试 (ioping) 完成", "Latency baseline (ioping) completed", advance_sec=psec["ioping"])
+        show_bar("正在运行底层延迟基线测试 (ioping)...", "Running latency baseline (ioping)...")
+        ioping_res, duration = timed(run_ioping_tests, work_dir)
+        finish({"ioping": duration})
+        show_bar("底层延迟基线测试 (ioping) 完成", "Latency baseline (ioping) completed")
 
     mfile, sfile = os.path.join(work_dir, "matrix.bin"), os.path.join(work_dir, "stress_50pct.bin")
     max_jobs = 16 if prof == "container" else 32
 
-    matrix_res = None
-    if sel["matrix"]:
-        specs = [
-            ("SEQ1M_R_Q1", "read", "1M", 1, 1, io_direct, None, None), ("SEQ1M_R_Q32", "read", "1M", 32, 4, io_direct, None, None),
-            ("SEQ1M_W_Q1", "write", "1M", 1, 1, io_direct, None, None), ("SEQ1M_W_Q32", "write", "1M", 32, 4, io_direct, None, None),
-            ("RND4K_R_Q1", "randread", "4K", 1, 1, io_direct, None, None), ("RND4K_R_Q16", "randread", "4K", 16, 1, io_direct, None, None),
-            ("RND4K_R_Q64", "randread", "4K", 64, 4, io_direct, None, None), ("RND4K_W_Q1", "randwrite", "4K", 1, 1, io_direct, None, None),
-            ("RND4K_W_Q16", "randwrite", "4K", 16, 1, io_direct, None, None), ("RND4K_W_Q64", "randwrite", "4K", 64, 4, io_direct, None, None),
-            ("RND8K_70_30", "randrw", "8K", 16, 2, io_direct, 70, None), ("RND16K_70_30", "randrw", "16K", 16, 2, io_direct, 70, None),
-            ("SEQ128K_50_50", "rw", "128K", 16, 2, io_direct, 50, None), ("BUF1M_50_50", "rw", "1M", 16, 2, 0, 50, None),
-        ]
-        matrix_res = []
-        for idx, (n, rw, bs, qd, nj, d, mix, fs) in enumerate(specs, 1):
-            step_w = psec["matrix_first"] if idx == 1 else psec["matrix_each"]
-            show_bar(f"FIO 矩阵 [{idx}/{len(specs)}] 正在测 {n}...", f"FIO Matrix [{idx}/{len(specs)}] {n}...", advance_sec=0)
-            res_j = run_fio_job(n, mfile, msz, rw, bs, qd, nj, rt, d, mix, fs, ioengine=ioe)
-            matrix_res.append(res_j)
-            # Re-calibrate remaining sustained ETA right after real SEQ1M_W_Q32 write speed is measured
-            if n == "SEQ1M_W_Q32" and not res_j.get("error") and res_j.get("w_bw_mbs", 0) > 5:
-                real_w = res_j["w_bw_mbs"]
-                new_p = _calc_phase_secs(real_w)
-                delta_s = (new_p["sust_a"] - psec["sust_a"]) + (new_p["meta"] - psec["meta"])
-                psec["sust_a"], psec["meta"] = new_p["sust_a"], new_p["meta"]
-                eta_state["total_sec"] = max(eta_state["done_sec"] + 10.0, eta_state["total_sec"] + delta_s)
-            show_bar(f"FIO 矩阵 [{idx}/{len(specs)}] {n} 完成", f"FIO Matrix [{idx}/{len(specs)}] {n} done", advance_sec=step_w)
+    matrix_specs = [
+        ("SEQ1M_W_Q32", "write", "1M", 32, 4, io_direct, None, None),
+        ("SEQ1M_R_Q1", "read", "1M", 1, 1, io_direct, None, None), ("SEQ1M_R_Q32", "read", "1M", 32, 4, io_direct, None, None),
+        ("SEQ1M_W_Q1", "write", "1M", 1, 1, io_direct, None, None),
+        ("RND4K_R_Q1", "randread", "4K", 1, 1, io_direct, None, None), ("RND4K_R_Q16", "randread", "4K", 16, 1, io_direct, None, None),
+        ("RND4K_R_Q64", "randread", "4K", 64, 4, io_direct, None, None), ("RND4K_W_Q1", "randwrite", "4K", 1, 1, io_direct, None, None),
+        ("RND4K_W_Q16", "randwrite", "4K", 16, 1, io_direct, None, None), ("RND4K_W_Q64", "randwrite", "4K", 64, 4, io_direct, None, None),
+        ("RND8K_70_30", "randrw", "8K", 16, 2, io_direct, 70, None), ("RND16K_70_30", "randrw", "16K", 16, 2, io_direct, 70, None),
+        ("SEQ128K_50_50", "rw", "128K", 16, 2, io_direct, 50, None), ("BUF1M_50_50", "rw", "1M", 16, 2, 0, 50, None),
+    ]
+    prod_specs = [
+        ("OLTP_8K_Q32", "randrw", "8K", 32, 2, io_direct, 70, None), ("WEB_16K_Q8", "randrw", "16K", 8, 2, io_direct, 50, None),
+        ("WAL_4K_FSYNC1", "write", "4K", 1, 1, io_direct, None, 1), ("CONG_4K_FSYNC4", "randwrite", "4K", 32, 2, io_direct, None, 4),
+    ]
+    conc_specs = [
+        ("PT_SEED_16K_32T", "randread", "16K", 4, max_jobs, io_direct, None, None),
+        ("PT_HASH_256K_16T", "read", "256K", 4, min(16, max_jobs), io_direct, None, None),
+        ("BACKUP_64K_16T", "randrw", "64K", 4, min(16, max_jobs), io_direct, 50, None),
+        ("BURST_4K_32T", "randrw", "4K", 1, max_jobs, io_direct, 70, None),
+    ]
 
-    prod_res = None
-    if sel["prod"]:
-        pspecs = [
-            ("OLTP_8K_Q32", "randrw", "8K", 32, 2, io_direct, 70, None), ("WEB_16K_Q8", "randrw", "16K", 8, 2, io_direct, 50, None),
-            ("WAL_4K_FSYNC1", "write", "4K", 1, 1, io_direct, None, 1), ("CONG_4K_FSYNC4", "randwrite", "4K", 32, 2, io_direct, None, 4),
-        ]
-        prod_res = []
-        for idx, (n, rw, bs, qd, nj, d, mix, fs) in enumerate(pspecs, 1):
-            show_bar(f"生产模型 [{idx}/{len(pspecs)}] 正在测 {n}...", f"Production [{idx}/{len(pspecs)}] {n}...", advance_sec=0)
-            prod_res.append(run_fio_job(n, mfile, msz, rw, bs, qd, nj, rt, d, mix, fs, ioengine=ioe))
-            show_bar(f"生产模型 [{idx}/{len(pspecs)}] {n} 完成", f"Production [{idx}/{len(pspecs)}] {n} done", advance_sec=psec["prod_each"])
+    def mark_buffered_fallback():
+        nonlocal io_direct, ioe
+        io_direct, ioe = 0, "py-buffered"
+        plan.update(ioengine=ioe, direct=0, buffered_mode=True)
 
-    conc_res = None
-    if sel["concurrency"]:
-        cspecs = [
-            ("PT_SEED_16K_32T",  "randread", "16K",  4, min(32, max_jobs), io_direct, None, None),
-            ("PT_HASH_256K_16T", "read",     "256K", 4, min(16, max_jobs), io_direct, None, None),
-            ("BACKUP_64K_16T",   "randrw",   "64K",  4, min(16, max_jobs), io_direct, 50,   None),
-            ("BURST_4K_32T",     "randrw",   "4K",   1, min(32, max_jobs), io_direct, 70,   None),
-        ]
-        conc_res = []
-        for idx, (n, rw, bs, qd, nj, d, mix, fs) in enumerate(cspecs, 1):
-            show_bar(f"小量多并发 [{idx}/{len(cspecs)}] 正在测 {n}...", f"Concurrency [{idx}/{len(cspecs)}] {n}...", advance_sec=0)
-            conc_res.append(run_fio_job(n, mfile, msz, rw, bs, qd, nj, rt, d, mix, fs, ioengine=ioe))
-            show_bar(f"小量多并发 [{idx}/{len(cspecs)}] {n} 完成", f"Concurrency [{idx}/{len(cspecs)}] {n} done", advance_sec=psec["conc_each"])
+    def run_workloads(phase, specs, label_zh, label_en):
+        nonlocal msz, write_mbs
+        if not sel[phase]:
+            return None
+        rows = []
+        first_weight = pending[phase] - job_weight * (len(specs) - 1)
+        for idx, (name, rw, bs, qd, jobs, direct, mix, fsync) in enumerate(specs, 1):
+            progress = f"[{idx}/{len(specs)}] {_fio_label(name)}"
+            show_bar(f"{label_zh} {progress}...", f"{label_en} {progress}...")
+            started = time.perf_counter()
+            matrix_seed = name == "SEQ1M_W_Q32"
+            direct = min(direct, io_direct)
+            res = run_fio_job(name, mfile, msz, rw, bs, qd, jobs, rt, direct, mix, fsync,
+                              ioengine=ioe, fallocate="none" if matrix_seed else None,
+                              ramp_time=ramp, probe_write_mbs=write_mbs, on_buffered_fallback=mark_buffered_fallback)
+            rows.append(res)
+            if matrix_seed and not res.get("error"):
+                if res.get("w_bw_mbs", 0) > 0:
+                    write_mbs = res["w_bw_mbs"]
+                # A slow short write can leave a smaller file than the planned matrix size.
+                file_mib = _file_size(mfile) // 1024**2
+                if file_mib:
+                    msz = min(msz, file_mib / 1024)
+            weight = first_weight if idx == 1 else job_weight if idx < len(specs) else None
+            finish({phase: time.perf_counter() - started}, weight)
+            show_bar(f"{label_zh} {progress} 完成", f"{label_en} {progress} done")
+        return rows
 
-    try: os.remove(mfile)
-    except Exception: pass
+    matrix_res = run_workloads("matrix", matrix_specs, "FIO 矩阵", "FIO Matrix")
+    prod_res = run_workloads("prod", prod_specs, "生产模型", "Production")
+    conc_res = run_workloads("concurrency", conc_specs, "小量多并发", "Concurrency")
+    if os.path.exists(mfile):
+        os.remove(mfile)
 
     sustained_res = None
     if sel["sustained"]:
-        seq_m = round(plan["sustained_seq_sec"] / 60.0, 1)
-        mix_m = round(plan["sustained_mix_sec"] / 60.0, 1)
-        iostat_log = os.path.join(work_dir, "iostat_raw.log")
-        dev_short = os.path.basename(topo["base_dev"]) if topo.get("has_block_dev") else ""
-        io_proc = None
-        if dev_short:
-            io_proc = subprocess.Popen(f"iostat -dxm {shlex.quote(dev_short)} 5 > {shlex.quote(iostat_log)} 2>&1", shell=True, start_new_session=True)
-            _ACTIVE_PROCS.append(io_proc)
-        try:
-            show_bar(
-                f"50% 容量持久压测 阶段 A 顺序写 ({plan['stress_file_gb']} GB, {seq_m} 分钟)...",
-                f"50% Endurance Phase A Seq Write ({plan['stress_file_gb']} GB, {seq_m} min)...",
-                advance_sec=0,
-            )
-            sw = run_fio_job("SUSTAINED_50PCT_SEQ_W", sfile, plan["stress_file_gb"], "write", "1M", 16, 1, plan["sustained_seq_sec"], io_direct, ioengine=ioe)
-            show_bar("50% 容量持久压测 阶段 A 完成，进入阶段 B 随机混合...", "50% Endurance Phase A done, starting Phase B Mixed...", advance_sec=psec["sust_a"])
-            ms = run_fio_job("SUSTAINED_50PCT_MIX", sfile, plan["stress_file_gb"], "randrw", "8K", 32, 2, plan["sustained_mix_sec"], io_direct, 30, ioengine=ioe)
-            show_bar("50% 容量持久压测 阶段 B 完成", "50% Endurance Phase B completed", advance_sec=psec["sust_b"])
-        finally:
-            if io_proc is not None:
-                try: os.killpg(os.getpgid(io_proc.pid), signal.SIGKILL)
-                except Exception:
-                    try: io_proc.kill()
-                    except Exception: pass
-                try: io_proc.wait(timeout=3)
-                except Exception: pass
-                if io_proc in _ACTIVE_PROCS: _ACTIVE_PROCS.remove(io_proc)
-            try: os.remove(sfile)
-            except Exception: pass
-        tl = parse_iostat_minutes(iostat_log, dev_short, plan["sustained_seq_sec"] // 60) if dev_short else []
-        sustained_res = {"seq_write": sw, "rand_mixed": ms, "timeline": tl}
+        seq_sec, mix_sec = plan["sustained_seq_sec"], plan["sustained_mix_sec"]
+        effective_gb = plan["stress_effective_gb"]
+        dev_short = topo["iostat_dev"]
+        seq_log = os.path.join(work_dir, "iostat_seq.log")
+        mix_log = os.path.join(work_dir, "iostat_mix.log")
+        show_bar(f"持久压测 A · 顺序写 ({effective_gb} GB, {seq_sec}s)...",
+                 f"Endurance A · Sequential write ({effective_gb} GB, {seq_sec}s)...")
+        started = time.perf_counter()
+        with _sample_iostat(seq_log, dev_short, topo["mount_dev"], True) as timeline:
+            sw = run_fio_job("SUSTAINED_50PCT_SEQ_W", sfile, effective_gb, "write", "1M", 16, 1, seq_sec,
+                             io_direct, ioengine=ioe, fallocate="none", probe_write_mbs=write_mbs,
+                             on_buffered_fallback=mark_buffered_fallback)
+        finish({"sustained_a": time.perf_counter() - started})
 
-    net_res = None
-    if sel["network"]:
-        show_bar("正在测试全球 8 大单播节点延迟与大文件下行...", "Running 8-hub global TCP latency & bulk download...", advance_sec=0)
-        net_res = run_global_network_tests()
-        show_bar("国际互联与大文件下行测试完成", "Global connectivity & download tests completed", advance_sec=psec["network"])
+        actual_written = (_num(sw.get("w_bytes")) or 0) if not sw.get("error") else 0
+        actual_written_gb = actual_written / 1024**3
+        min_mix_gb = min(1.0, effective_gb)
+        phase_b_size_gb = max(min_mix_gb, round(min(effective_gb, actual_written_gb * 0.95), 2))
+        plan["phase_b_size_gb"] = phase_b_size_gb
+        mixed = []
+        if int(phase_b_size_gb * 1024) * 1024**2 <= min(actual_written, _file_size(sfile)):
+            show_bar(f"持久压测 B · 随机混合 ({phase_b_size_gb} GB, {mix_sec}s)...",
+                     f"Endurance B · Random mixed I/O ({phase_b_size_gb} GB, {mix_sec}s)...")
+            started = time.perf_counter()
+            with _sample_iostat(mix_log, dev_short, topo["mount_dev"], False) as mixed:
+                ms = run_fio_job("SUSTAINED_50PCT_MIX", sfile, phase_b_size_gb, "randrw", "8K", 32, 2, mix_sec,
+                                 io_direct, 30, ioengine=ioe, fallocate="none", probe_write_mbs=write_mbs,
+                                 on_buffered_fallback=mark_buffered_fallback)
+            finish({"sustained_b": time.perf_counter() - started})
+            show_bar("持久压测 B 完成", "Endurance B completed")
+        else:
+            ms = {"name": "SUSTAINED_50PCT_MIX", "error": True, "reason": "insufficient_written_data"}
+            finish({"sustained_b": 0.0})
+            show_bar("已写入数据不足，跳过持久压测 B", "Endurance B skipped due to insufficient written data")
+        if os.path.exists(sfile):
+            os.remove(sfile)
+        timeline += [{**point, "min": minute} for minute, point in enumerate(mixed, len(timeline) + 1)]
+        sustained_res = {"seq_write": sw, "rand_mixed": ms, "timeline": timeline,
+                         "summary": _endurance_summary(timeline)}
 
-    ipq_res = None
-    if sel["ip_quality"]:
-        show_bar("正在探测 IP 质量、25 端口与 10 大平台可达性...", "Probing IP quality, Port 25 & 10-platform reachability...", advance_sec=0)
-        ipq_res = run_ip_quality_tests()
-        show_bar("IP 质量与被拒访问概率评估完成", "IP quality & denial probability completed", advance_sec=psec["ip_quality"])
+    net_res, ipq_res = None, None
+    if sel["network"] or sel["ip_quality"]:
+        show_bar("正在运行所选的网络和 IP 质量测试...", "Running selected connectivity and IP quality tests...")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            net_task = pool.submit(timed, run_global_network_tests, network_env) if sel["network"] else None
+            ipq_task = pool.submit(timed, run_ip_quality_tests, public_ip, network_env) if sel["ip_quality"] else None
+            net_res, net_time = net_task.result() if net_task else (None, 0.0)
+            ipq_res, ipq_time = ipq_task.result() if ipq_task else (None, 0.0)
+        finish({"network": net_time, "ip_quality": ipq_time})
+        show_bar("网络和 IP 质量探测完成", "Connectivity and IP quality probes completed")
 
     meta_res, life_res = None, None
     if sel["meta"]:
-        show_bar("正在运行 10,000 小文件元数据与 SMART/Ext4 寿命读取...", "Running 10,000-file metadata & SMART/Ext4 lifetime...", advance_sec=0)
+        show_bar("正在运行 10,000 小文件元数据与 SMART/Ext4 寿命读取...", "Running 10,000-file metadata & SMART/Ext4 lifetime...")
+        started = time.perf_counter()
         meta_res = run_metadata_bench(work_dir)
         life_res = collect_poweron_lifetime(topo["mount_dev"], topo["base_dev"], fs_type=topo.get("fs_type", "ext4"))
-        show_bar("元数据与介质寿命检测完成", "Metadata & lifetime diagnostics completed", advance_sec=psec["meta"])
+        finish({"meta": time.perf_counter() - started})
+        show_bar("元数据与介质寿命检测完成", "Metadata & lifetime diagnostics completed")
 
     gb_res = None
     if gb_mode != "skip":
         gb_lbl = "Geekbench 5" if gb_mode == "gb5" else "Geekbench 6"
-        show_bar(f"正在运行完整 {gb_lbl} CPU 单核/多核跑分（约 2–4 分钟）...", f"Running full {gb_lbl} CPU Single/Multi-Core benchmark (~2–4m)...", advance_sec=0)
-        gb_res = run_geekbench(gb_mode, work_dir)
-        show_bar(f"{gb_lbl} CPU 跑分完成", f"{gb_lbl} CPU benchmark completed", advance_sec=psec["geekbench"])
+        show_bar(f"正在运行 {gb_lbl} CPU 单核/多核跑分...", f"Running {gb_lbl} CPU single/multi-core benchmark...")
+        gb_res, duration = timed(run_geekbench, gb_mode, work_dir)
+        finish({"geekbench": duration})
+        show_bar(f"{gb_lbl} CPU 跑分完成", f"{gb_lbl} CPU benchmark completed")
 
+    topo["effective_media"] = _effective_media(topo, ioping_res, matrix_res, plan["buffered_mode"])
     overselling_res = calc_overselling_index(topo, matrix_res, prod_res, sustained_res)
     disk_score_res = calc_disk_score(topo, ioping_res, matrix_res, prod_res, conc_res, sustained_res, meta_res)
 
-    thorough_cleanup(work_dir, args.target, do_trim=True)
+    _, cleanup_sec = timed(thorough_cleanup, work_dir, args.target, True)
+    cleaned_flag["done"] = True
+    finish({"cleanup": cleanup_sec})
+    actual_min = round((time.perf_counter() - t_start) / 60.0, 2)
+    estimated_min = plan["est_total_min"]
+    eta_accuracy = {"estimated_min": estimated_min, "actual_min": actual_min,
+                    "delta_pct": round((actual_min - estimated_min) * 100.0 / max(estimated_min, 0.1), 1)}
     end_emo = random.choice(end_kaomojis)
-    show_bar("全部测试已完成，环境已彻底清理干净！", "All tests completed & environment thoroughly cleaned!", advance_sec=psec["cleanup"], suffix=end_emo, force_100=True)
+    show_bar("全部测试已完成，环境已彻底清理干净！", "All tests completed & environment thoroughly cleaned!", suffix=end_emo, force_100=True)
 
     data = {
         "version": VERSION, "lang": lang, "site_url": args.site_url,
-        "report_time": start_str, "elapsed_min": round((time.time() - t_start) / 60.0, 2),
+        "report_time": start_str, "elapsed_min": actual_min,
+        "phase_timings": {phase: round(duration, 1) for phase, duration in phase_timings.items()},
+        "eta_accuracy": eta_accuracy,
         "selected": sel, "plan": plan, "topology": topo, "geekbench": gb_res,
         "overselling": overselling_res, "disk_score": disk_score_res,
         "lifetime": life_res, "ioping": ioping_res, "matrix": matrix_res,
@@ -2203,7 +3494,7 @@ def run_benchmark_cli(args):
         try:
             req = urllib.request.Request(
                 args.upload_url, data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json", "User-Agent": "DiskQuality-CLI/1.0.9"}, method="POST",
+                headers={"Content-Type": "application/json", "User-Agent": "DiskQuality-CLI/1.1.0"}, method="POST",
             )
             with urllib.request.urlopen(req, timeout=20) as resp:
                 rj = json.loads(resp.read().decode("utf-8"))
@@ -2219,16 +3510,61 @@ def run_benchmark_cli(args):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--lang", default="zh", choices=["zh", "en"])
-    ap.add_argument("--target", default="/")
-    ap.add_argument("--minutes", type=float, default=20.0)
+    ap.add_argument("--target")
+    ap.add_argument("--minutes", type=float, default=10.0)
     for mod in ("ioping", "matrix", "prod", "concurrency", "sustained", "network", "ip_quality", "meta"):
         ap.add_argument(f"--{mod}", default="y")
-    ap.add_argument("--geekbench", default="gb5", choices=["gb5", "gb6", "skip"])
+    ap.add_argument("--geekbench", default="gb6", choices=["gb5", "gb6", "skip"])
     ap.add_argument("--profile", default="auto", choices=["auto", "dedicated", "vds", "vps", "container"])
     ap.add_argument("--probe-write-mbs", type=float, default=0.0)
+    ap.add_argument("--probe-read-mbs", type=float, default=0.0)
+    ap.add_argument("--estimate-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--estimate-cores", type=int, default=1, help=argparse.SUPPRESS)
+    ap.add_argument("--resolve-target", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--storage-inventory", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--work-path", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--probe-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--work-pid", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--site-url", default=DEFAULT_SITE_URL)
     ap.add_argument("--upload-url", default="")
-    run_benchmark_cli(ap.parse_args())
+    args = ap.parse_args()
+    if not math.isfinite(args.minutes) or args.minutes <= 0:
+        ap.error("--minutes must be positive and finite")
+    try:
+        args.target = select_writable_target(args.target)
+        if args.resolve_target:
+            print(args.target)
+            return
+        if args.storage_inventory:
+            print(json.dumps(discover_storage_inventory(args.target)))
+            return
+        _space_limits(args.target, not _is_root())
+        if args.work_path or args.probe_only:
+            if not args.work_pid or args.work_pid < 1:
+                ap.error("A launcher PID is required")
+            if args.work_path:
+                print(_work_dir(args.target, args.work_pid))
+            else:
+                print(*_measure_probe_speed(_launcher_work_dir(args.target, args.work_pid)))
+            return
+    except (OSError, ValueError) as error:
+        ap.error(str(error))
+    if args.estimate_only:
+        write_mbs = args.probe_write_mbs if math.isfinite(args.probe_write_mbs) and args.probe_write_mbs > 0 else 150.0
+        plan = calc_adaptive_plan(args.target, args.minutes, write_mbs, profile=args.profile)
+        _warn_disk_usage(plan, args.lang)
+        selected = {k: getattr(args, k).lower() == "y" for k in
+                    ("ioping", "matrix", "prod", "concurrency", "sustained", "network", "ip_quality", "meta")}
+        estimates = _phase_estimates(plan, args.estimate_cores, selected, args.geekbench)
+        core = estimates["ioping"] + sum(estimates[k] for k in FIO_JOB_COUNTS)
+        sustained = estimates["sustained_a"] + estimates["sustained_b"]
+        netip = max(estimates["network"], estimates["ip_quality"])
+        print(*(f"{seconds / 60.0:.5f}" for seconds in
+                (core, sustained, netip, estimates["meta"], estimates["geekbench"],
+                 estimates["topo"] + estimates["cleanup"])),
+              plan["stress_file_gb"], plan["stress_effective_gb"], plan["disk_total_gb"])
+        return
+    run_benchmark_cli(args)
 
 
 if __name__ == "__main__":

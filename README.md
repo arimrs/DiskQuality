@@ -3,7 +3,7 @@
 <h1 align="center"><img src="assets/hero-banner.svg" alt="DiskQuality" width="1200"></h1>
 
 <p align="center">
-  <a href="CHANGELOG.md"><kbd>v1.0.9</kbd></a>
+  <a href="CHANGELOG.md"><kbd>v1.1.0</kbd></a>
   <a href="LICENSE"><kbd>MIT License</kbd></a>
   <kbd>Python 3</kbd>
   <kbd>Linux Multi-Arch</kbd>
@@ -12,11 +12,13 @@
 
 An ultra-lightweight, bilingual (**English / 简体中文**), purely objective Linux benchmark suite built for **PT seedboxes, storage VPS, backup servers, VDS, and bare-metal dedicated servers**, paired with a three-mode web report.
 
-- **Adaptive 50% Capacity Algorithm & >65% Disk Guard**: Automatically scales the endurance stress file to **50% of total disk capacity** (clamped to ≤ 80% of free space and ≤ 2,000 GB on large arrays) within a **20-minute budget**. Runs a pre-test disk scan and **automatically cancels if disk usage exceeds 65%**.
-- **Pre-Test Speed Probe & Time-Weighted Live ETA**: Performs a quick 64 MB write/read probe before launching to calculate realistic, time-weighted progress bars and a live remaining `ETA` countdown (recalibrated after FIO sequential write).
-- **Dedicated / VDS / Non-KVM & Multi-Arch Compatible**: Automatically detects Bare-Metal Dedicated Servers, VDS, KVM/Xen/VMware/Hyper-V VPS, and LXC/OpenVZ/Docker containers across `x86_64` and `aarch64`, with automatic FIO `ioengine` / `O_DIRECT` fallback and `apt` / `dnf` / `yum` / `apk` / `pacman` / `zypper` support.
+- **10-minute adaptive disk budget** — Endurance targets up to 50% of disk capacity, bounded by available space and measured write speed. The run aborts below 1.5 GiB free, or above 90% usage with less than 10 GiB free. Above 65% usage with at least 5 GiB free, the endurance file is capped at 35% of available space.
+- **Hybrid (SSD+HDD) and storage inventory** — Detects SSD, NVMe, HDD, mixed-media hosts, cache tiers, writable data volumes, and unmounted disks. The default keeps the current writable target. With root privileges, the prompt can temporarily mount an existing filesystem and unmounts it during cleanup, including on Ctrl+C and SIGTERM.
+- **Universal Linux** — Runs on minimal Debian, Alpine and BusyBox-based systems with Bash and Python 3. Non-Root / Box mode selects the first writable path with at least 1 GiB free from HOME, the current directory, and /tmp. Its endurance file is capped at 25% of available space and 16 GiB, and its matrix file at 1 GiB. Optional tools use Python fallbacks for I/O, latency, disk telemetry, and HTTP. Geekbench 6.7.2 is the default CPU benchmark on supported architectures.
+- **Incompressible speed probe and calibrated ETA** — A 64 MiB write/read probe and measured phase timings guide live runtime estimates. Virtual rotational flags are cross-checked against measured direct I/O, and buffered results are labeled.
 - **Quantifiable Scores & Pure Objective Data**: Computes an objective **Disk Composite Score (`0–100`, Grade `S+`–`D`)**, a Dedicated-baseline **Overselling Index (`0–100`, lower is better)**, and a **Multi-API Composite IP Risk Score (`0–100`, transparent per-API breakdown)** — zero subjective tuning fluff.
-- **Streamlined 5-Step Interactive Flow & Thorough Cleanup**: Language selection at startup (`zh` / `en`), pre-flight dependency check (exits cleanly if declined), 4 merged `[Y/n]` groups + Geekbench `5/6/Skip` selector (skipped items render as bold red **`???`**), randomized start/end kaomoji, and automatic pre/post/`Ctrl+C` process-group & file cleanup (`fstrim`).
+- **NAT and IPv6 support** — Reports identify public IPv4, dual stack, IPv6-only, and NAT with a shared exit IP. IP quality probes lock to one address family and distinguish allowed, restricted, and denied access. TCP RTT excludes DNS lookup time.
+- **Interactive modules and isolated cleanup** — Choose four test groups and Geekbench 6, 5, or skip. Each run uses its own temporary workspace. Missing utilities can be installed where privileges permit, or the run can continue with the built-in Python fallbacks.
 - **Three-Mode Telemetry Studio** — Explore an interactive dashboard, share a standalone vector infographic, or read a six-page terminal SVG. Switch views with `V`, turn terminal pages with `←` / `→`, or jump with `1`–`6`. Reports are persistent by default (`DQ_TTL_SECONDS=0`, with optional TTL) and support Copy Text, Copy NodeSeek, Copy Markdown, 2× PNG, SVG, and sanitized JSON.
 - **Interactive Command Builder** — Pick the report language, time budget, server profile, Geekbench mode, and auto-yes on the bilingual landing page, then copy the command.
 
@@ -47,11 +49,12 @@ bash <(curl -sL https://test.sakurado.top)
 
 Optional CLI flags:
 - `-l, --lang <zh|en>`: Pre-select Simplified Chinese or English
-- `-d, --dir <path>`: Target mount directory (default: `/`)
-- `-m, --minutes <N>`: Total time budget in minutes (default: `20`)
+- `-d, --dir <path>`: Target directory (root defaults to `/`, Non-Root / Box selects a writable path)
+- `-m, --minutes <N>`: Total time budget in minutes (default: `10` for disk workloads)
 - `-p, --profile <auto|dedicated|vds|vps|container>`: Server architecture scheduling profile (default: `auto`)
-- `--gb <gb5|gb6|skip>`: CPU benchmark mode (default: `gb5` Single/Multi-Core)
-- `-y, --yes`: Non-interactive mode (accept defaults)
+- `--gb <gb5|gb6|skip>`: CPU benchmark mode (default: `gb6` Single/Multi-Core)
+- `--skip-mount-prompt`: Show discovered storage and keep the default target
+- `-y, --yes`: Accept defaults and skip the mount prompt
 - `-h, --help`: Show usage help
 
 ---
@@ -61,7 +64,7 @@ Optional CLI flags:
 1. **System & Block Device Topology**: Platform classification (`Dedicated` / `VDS` / `VPS` / `Container`), virtualization & architecture, OS/kernel, CPU/RAM/Swap, disk model, capacity, `ROTA`, I/O scheduler, `write_cache`, `read_ahead_kb`, sector size, TRIM/Discard, and auto-probed FIO engine.
 2. **Quantifiable Evaluations & CPU Benchmark**:
    - **Disk Composite Score (`0–100`, Grade `S+`–`D`)**: Weighted objective score across sequential throughput, 4K random IOPS, latency/`fsync`, concurrency, sustained write, and metadata.
-   - **Overselling Index (`0–100`, lower is better)**: Anchored to Dedicated Server NVMe / SATA SSD / Enterprise HDD baselines (`0` = dedicated baseline).
+   - **Overselling Index (`0–100`, lower is better)**: Anchored to Dedicated Server NVMe / SATA SSD / Hybrid (SSD+HDD) / Enterprise HDD baselines (`0` = dedicated baseline).
    - **Geekbench 5 / Geekbench 6 CPU**: Full Single-Core & Multi-Core scores with official result URL (`x86_64` & `aarch64`).
 3. **Latency Baseline (`ioping`)**: Direct random seek, Page Cache read, and `fsync` sync write (`min / avg / max / mdev`, with safe fallback when `-D` is unsupported).
 4. **FIO 14-Item Synthetic Matrix (Categorized: Sequential vs Random)**: Sequential 1MB R/W (`QD=1`, `QD=32×4`), Sequential 128K 50/50, Buffered 1M 50/50 (`direct=0`), Random 4KB R/W (`QD=1`, `QD=16`, `QD=64×4`), and Random 8K/16K 70/30 with throughput, IOPS, p95, and p99 latency.
@@ -71,7 +74,7 @@ Optional CLI flags:
    - `PT_HASH_256K_16T` (256KB sequential read, 16 threads, `QD=4`) — concurrent piece hashing
    - `BACKUP_64K_16T` (64KB 50/50 random R/W, 16 threads, `QD=4`) — parallel rsync / borg / restic streams
    - `BURST_4K_32T` (4KB 70/30 random R/W, 32 threads, `QD=1`) — high-concurrency small-file bursts
-7. **50% Capacity Adaptive Endurance Stress + Per-Minute `iostat`**: Half budget continuous sequential write + half budget random mixed stress across a 50%-capacity file, sampled every 5 seconds with header-aware `sysstat 11.x/12.x` parsing (`r/s`, `w/s`, `rMB/s`, `wMB/s`, `w_await`, `%util`).
+7. **Adaptive endurance and per-minute device telemetry** — Sequential writes followed by random mixed I/O over a speed- and capacity-bounded working set. Five-second samples from `iostat` or `/proc/diskstats` summarize into per-minute throughput, IOPS, write latency, and utilization.
 8. **Global Connectivity & Bulk Download Throughput**: Regional TCP handshake RTT & loss across 8 unicast hubs (APAC: Tokyo, Singapore, Hong Kong; US: Los Angeles, New York; EU: Frankfurt, London, Amsterdam) + Cloudflare 50MB & CacheFly 100MB download throughput.
 9. **Multi-Source IP Quality, Composite Risk & Platform Reachability**:
    - **IP Identity & Native/Broadcast Check**: ASN, Org, Location, Datacenter/Residential & Native/Broadcast status, `ping0.cc` geo cross-check, SMTP Port 25 outbound check, and 3-zone DNSBL (`Spamhaus`, `Barracuda`, `SpamCop`).
@@ -142,7 +145,7 @@ This project is built upon and inspired by the following outstanding open-source
 - Users must ensure they only run this tool on servers they legally own or have explicit written authorization to test. All legal responsibilities and consequences arising from misuse are borne solely by the user; the author assumes zero liability.
 
 ### 3. General Disclaimers
-1. **Disk Wear, Heavy I/O & Provider ToS**: This benchmark performs sustained Direct I/O writes up to 50% of total disk capacity (with a >65% pre-scan abort guard and ≤80% free-space clamp). You are solely responsible for evaluating SSD TBW wear, hardware impact, and your VPS provider's Terms of Service (ToS); any throttling, suspension, or data loss is at your own risk.
+1. **Disk Wear, Heavy I/O & Provider ToS** — Endurance workloads repeatedly write to a working set sized up to 50% of disk capacity, subject to the limits above. You are responsible for evaluating SSD wear, hardware impact, and your VPS provider's Terms of Service. Any throttling, suspension, or data loss is at your own risk.
 2. **Report Retention & AS-IS Warranty**: Uploaded reports store only anonymized JSON metrics (no raw IPs or hostnames) and are retained persistently by default (`DQ_TTL_SECONDS=0`; self-hosted instances may configure a custom TTL). This software is provided **"AS IS"** without warranty of any kind, express or implied (including merchantability, fitness for a particular purpose, or non-infringement). The author shall not be liable for any direct, indirect, incidental, special, or consequential damages.
 3. **Objective Metrics & Third-Party Services**: All outputs are raw objective measurements and do not constitute purchasing advice or performance guarantees. Upstream open-source tools and public test APIs belong to their respective owners, who are solely responsible for their availability and accuracy.
 4. **Privacy**: Public IPv4/IPv6 addresses in reports are automatically masked (`x.x.*.*` / `xxxx:xxxx:*:*`), hostnames are never stored, and report pages carry `noindex, nofollow, noarchive` and `Referrer-Policy: no-referrer`. Do not manually attach sensitive personal or system information.

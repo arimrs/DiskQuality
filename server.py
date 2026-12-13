@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DiskQuality v1.0.9 — Telemetry Studio & API Server (Bilingual zh/en)
+DiskQuality v1.1.0 — Telemetry Studio & API Server (Bilingual zh/en)
 - Interactive dashboard, shareable infographic, and six-page paginated terminal report
 - Hardened against Stored XSS, search-engine indexing, referrer leakage, and unmasked IP storage
 - Persistent report storage by default (DQ_TTL_SECONDS=0; optional TTL if > 0)
@@ -25,6 +25,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DQ_DATA_DIR", os.path.join(APP_DIR, "data"))
 STATS_FILE = os.environ.get("DQ_STATS_FILE", os.path.join(APP_DIR, "run_stats.json"))
 SITE_URL = os.environ.get("DQ_SITE_URL", "https://test.sakurado.top")
+HOST = os.environ.get("DQ_HOST", "0.0.0.0")
 PORT = int(os.environ.get("DQ_PORT", "8765"))
 TTL_SECONDS = int(os.environ.get("DQ_TTL_SECONDS", "0"))
 MAX_REPORTS = int(os.environ.get("DQ_MAX_REPORTS", "0"))
@@ -335,6 +336,7 @@ def render_report_html(rid, data, rem_sec):
   <div class="dashboard" id="dashboard">
     <section class="panel hardware" id="hardware"></section>
     <section class="kpis" id="kpis"></section>
+    <section class="highlights" id="highlights"></section>
     <div class="analytics">
       <section class="panel">
         <div class="section-head"><h2 data-label="radar"></h2></div>
@@ -390,11 +392,25 @@ def render_report_html(rid, data, rem_sec):
     return _studio_html(lang, f"DiskQuality · {masked_ip}", body, payload, private=True)
 
 
-EXPIRED_HTML = """<!DOCTYPE html><html><head><meta charset="UTF-8"><title>410 Gone</title>
-<style>body{background:#0a0d12;color:#f1f5f9;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
-.box{background:#111622;border:1px solid #232c3f;border-radius:12px;padding:30px 36px;text-align:center;max-width:520px}h2{color:#f87171;margin-top:0}a{color:#38bdf8}</style></head>
-<body><div class="box"><h2>Report Expired &amp; Destroyed / 报告已过期销毁</h2>
-<p>Reports are automatically destroyed after 1 hour. / 所有临时报告均在 1 小时后自动销毁。</p><p><a href="/">Home / 返回首页</a></p></div></body></html>"""
+def _missing_report_html():
+    if TTL_SECONDS > 0:
+        mins = max(1, (TTL_SECONDS + 59) // 60)
+        en = f"Report Expired &amp; Destroyed (TTL: {mins} min)"
+        zh = f"报告已过期销毁（保留 {mins} 分钟）"
+    else:
+        en = "Report Not Found"
+        zh = "报告不存在或已被移除"
+    return f"""<!DOCTYPE html><html><head><meta charset="UTF-8"><title>410 Gone</title>
+<style>body{{background:#080c12;color:#eef5ff;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}}
+.box{{background:#111824;border:1px solid #243349;border-radius:14px;padding:30px 36px;text-align:center;max-width:520px}}h2{{color:#fb758f;margin-top:0}}a{{color:#58d2ff}}</style></head>
+<body><div class="box"><h2>{en}</h2>
+<p>{zh}</p><p><a href="/">Home / 返回首页</a></p></div></body></html>"""
+
+
+def _missing_report_text():
+    if TTL_SECONDS > 0:
+        return f"Report expired and destroyed ({max(1, (TTL_SECONDS + 59) // 60)}m TTL)."
+    return "Report not found."
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -451,7 +467,7 @@ class Handler(BaseHTTPRequestHandler):
         if m_psvg:
             rid, sec_key = m_psvg.group(1), m_psvg.group(2)
             d, rem = load_valid_report(rid)
-            if not d: return self._send(410, "Report expired and destroyed (1h TTL).", "text/plain; charset=utf-8", extra_headers=priv_hdrs)
+            if not d: return self._send(410, _missing_report_text(), "text/plain; charset=utf-8", extra_headers=priv_hdrs)
             d["report_url"] = f"{SITE_URL}/r/{rid}"
             if sec_key == "card":
                 svg = core.render_visual_card_svg(d, lang=d.get("lang", "zh"), site_url=SITE_URL)
@@ -464,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
         if m_svg:
             rid = m_svg.group(1)
             d, rem = load_valid_report(rid)
-            if not d: return self._send(410, "Report expired and destroyed (1h TTL).", "text/plain; charset=utf-8", extra_headers=priv_hdrs)
+            if not d: return self._send(410, _missing_report_text(), "text/plain; charset=utf-8", extra_headers=priv_hdrs)
             d["report_url"] = f"{SITE_URL}/r/{rid}"
             return self._send(200, core.render_ansi_to_svg_str(core.render_p2_ansi(d, site_url=SITE_URL)), "image/svg+xml; charset=utf-8", cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
 
@@ -472,7 +488,7 @@ class Handler(BaseHTTPRequestHandler):
         if m_r:
             rid = m_r.group(1)
             d, rem = load_valid_report(rid)
-            if not d: return self._send(410, EXPIRED_HTML, extra_headers=priv_hdrs)
+            if not d: return self._send(410, _missing_report_html(), extra_headers=priv_hdrs)
             return self._send(200, render_report_html(rid, d, rem), cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
         return self._send(404, "Not Found", "text/plain")
 
@@ -506,4 +522,4 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     cleanup_expired()
-    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
