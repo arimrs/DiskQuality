@@ -327,7 +327,7 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10
 .terminal-index { display: inline-block; color: var(--muted); min-width: 38px; text-align: center; padding: 0 3px; }
 .viewport { position: relative; overflow: auto; isolation: isolate; --mx: -500px; --my: -500px; }
 .viewport svg { display: block; width: 100%; height: auto; }
-.terminal-art svg { width: 100%; max-width: 100%; }
+.terminal-art svg { min-width: 680px; text-rendering: geometricPrecision; }
 .viewport::after {
   content: ""; position: absolute; inset: 0; pointer-events: none;
   background: radial-gradient(230px circle at var(--mx) var(--my), #dff9ff22, #7fefff0a 48%, transparent 75%);

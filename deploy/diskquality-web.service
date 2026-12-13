@@ -10,6 +10,7 @@ Environment=DQ_SITE_URL=https://your-domain.example
 Environment=DQ_DATA_DIR=/opt/diskquality-server/data
 Environment=DQ_TTL_SECONDS=0
 ExecStart=/usr/bin/python3 /opt/diskquality-server/server.py
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=always
 RestartSec=3
 MemoryMax=64M

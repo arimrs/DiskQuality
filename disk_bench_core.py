@@ -114,16 +114,17 @@ I18N = {
         "k_cache": "缓存与对齐：            ", "cache_val": "write_cache={wc} | RA={ra}KB | 扇区={sec} | TRIM={trim}",
         "trim_yes": "支持", "trim_no": "不支持",
         "k_spec": "压测文件规格：          ", "spec_val": "50% 自适应压测文件 = {sgb} GB (短矩阵 {mgb} GB, {ioe} direct={dir})",
-        "k_gb": "CPU 跑分 ({ver})：   ", "k_gb_skip": "CPU 跑分 (Geekbench)：  ", "k_gb_url": "跑分详情：              ",
+        "k_layout": "存储布局：", "k_env": "运行环境：",
+        "k_gb": "CPU {ver}：", "k_gb_skip": "CPU 跑分：", "k_gb_url": "跑分详情：",
         "gb_sc": "单核", "gb_mc": "多核",
-        "k_oscore": "超售指数 (越低越好)：   ",
+        "k_oscore": "超售指数(低↓)：",
         "os_sub": "基准: 独服 {media} (0=独服, 100=重度)\n吞吐 {d_bw} | 4K {d_4k} | 尾延迟 {d_lat} | 缓外掉速 {d_drop}",
         "os_t0": "极低/接近独服", "os_t1": "轻度共享", "os_t2": "中度超售", "os_t3": "重度超售",
-        "k_dscore": "硬盘综合评分 (越高越好)：",
+        "k_dscore": "硬盘综合评分(高↑)：",
         "ds_sub": "顺序 {s_seq} | 4K随机 {s_4k} | 延迟 {s_lat}\n高并发 {s_conc} | 持久稳态 {s_sust} | 元数据 {s_meta}",
         "s2": "二、底层访问与同步延迟基线 (ioping)",
         "k_res": "检测结果：              ",
-        "k_seek": "Direct 随机寻道：       ", "k_cread": "Page Cache 缓存读：     ", "k_swrite": "持久化同步写 (fsync)：  ",
+        "k_seek": "Direct 随机寻道：", "k_cread": "Page Cache 缓存读：", "k_swrite": "同步写 (fsync)：",
         "s3": "三、FIO 合成性能矩阵 (libaio, direct=1)",
         "th_item": "测试项目", "th_r": "读吞吐 / IOPS", "th_w": "写吞吐 / IOPS",
         "s4": "四、生产模型与 fsync 事务刷盘",
@@ -140,9 +141,9 @@ I18N = {
         "s8": "八、IP 质量、平台解锁与被拒绝访问概率",
         "k_asn": "ASN / 归属地：          ", "k_ipattr": "IP 属性与类型：         ",
         "k_ping0": "ping0.cc 归属校验：     ",
-        "k_risk": "综合风控值 (越低越净)： ",
-        "k_risk_src": "风控分项构成 (各API)：  ",
-        "k_dnsbl": "黑名单 (DNSBL 3库)：    ",
+        "k_risk": "综合风控(低↓)：",
+        "k_risk_src": "风控分项(各API)：",
+        "k_dnsbl": "黑名单(DNSBL)：",
         "k_p25": "25 端口出站：           ", "p25_ok": "开放", "p25_no": "阻断/超时",
         "k_deny": "主流平台被拒概率：      ",
         "risk_low": "极低/低风控", "risk_mid": "中等风控", "risk_high": "高风控",
@@ -152,7 +153,7 @@ I18N = {
         "grp_ip_base": "── [IP 基础画像] ──", "grp_ip_risk": "── [多源 API 风控测算与构成] ──", "grp_ip_plat": "── [主流平台可达性] ──",
         "reg_ap": "亚太", "reg_us": "美洲", "reg_eu": "欧洲",
         "s9": "九、文件系统元数据 (10,000 × 4KB) 与通电寿命溯源",
-        "k_meta": "元数据吞吐：            ", "meta_val": "创建 {c} f/s | Stat {s} f/s | 读 {r} f/s | 删 {d} f/s",
+        "k_meta": "元数据吞吐：", "meta_val": "创建 {c} f/s | Stat {s} f/s\n读 {r} f/s | 删 {d} f/s",
         "k_smart": "SMART 寄存器：          ", "smart_poh": " (通电 {h} h)",
         "k_ext4": "Ext4 超级块记账：       ", "ext4_val": "创建于 {cr} | 挂载次数 {mc} | 累计写入 {lw}",
         "k_url": "在线结果页：            ",
@@ -177,12 +178,13 @@ I18N = {
         "k_cache": "Cache & Alignment:      ", "cache_val": "write_cache={wc} | RA={ra}KB | Sector={sec} | TRIM={trim}",
         "trim_yes": "Supported", "trim_no": "Unsupported",
         "k_spec": "Benchmark File Size:    ", "spec_val": "50% Adaptive Stress File = {sgb} GB (Matrix {mgb} GB, {ioe} direct={dir})",
-        "k_gb": "CPU Score ({ver}): ", "k_gb_skip": "CPU Score (Geekbench):  ", "k_gb_url": "Score Details:          ",
+        "k_layout": "Storage Layout:", "k_env": "Environment:",
+        "k_gb": "CPU {ver}:", "k_gb_skip": "CPU Score:", "k_gb_url": "Score Details:",
         "gb_sc": "Single-Core", "gb_mc": "Multi-Core",
-        "k_oscore": "Oversell Index (Lower↓):",
+        "k_oscore": "Oversell (Low↓):",
         "os_sub": "Ref: Dedicated {media} (0=Dedicated, 100=Severe)\nBW {d_bw} | 4K {d_4k} | TailLat {d_lat} | Drop {d_drop}",
         "os_t0": "Minimal / Near-Dedicated", "os_t1": "Light Sharing", "os_t2": "Moderate Overselling", "os_t3": "Heavy Overselling",
-        "k_dscore": "Disk Score (Higher↑):   ",
+        "k_dscore": "Disk Score (High↑):",
         "ds_sub": "Seq {s_seq} | 4K {s_4k} | Lat {s_lat}\nConc {s_conc} | Sust {s_sust} | Meta {s_meta}",
         "s2": "2. Latency Baseline (ioping)",
         "k_res": "Result:                 ",
@@ -203,11 +205,11 @@ I18N = {
         "s8": "8. IP Quality, Platform Access & Denial Probability",
         "k_asn": "ASN / Location:         ", "k_ipattr": "IP Type / Flags:        ",
         "k_ping0": "ping0.cc Geo Check:     ",
-        "k_risk": "Composite Risk (Lower↓):",
-        "k_risk_src": "Risk API Breakdown:     ",
-        "k_dnsbl": "Blacklist (3 DNSBLs):   ",
+        "k_risk": "Composite Risk (↓):",
+        "k_risk_src": "Risk Breakdown:",
+        "k_dnsbl": "Blacklist (DNSBL):",
         "k_p25": "Port 25 Outbound:       ", "p25_ok": "OPEN", "p25_no": "BLOCKED",
-        "k_deny": "Platform Denial Prob:   ",
+        "k_deny": "Platform Denial:",
         "risk_low": "Low Risk", "risk_mid": "Medium Risk", "risk_high": "High Risk",
         "st_ok": "PASS", "st_blk": "DENIED",
         "grp_hw": "── [Hardware & Topology] ──", "grp_eval": "── [Quantifiable Scores] ──",
@@ -215,7 +217,7 @@ I18N = {
         "grp_ip_base": "── [IP Identity & Type] ──", "grp_ip_risk": "── [Multi-API Risk Score & Breakdown] ──", "grp_ip_plat": "── [Platform Reachability] ──",
         "reg_ap": "APAC", "reg_us": "US", "reg_eu": "EU",
         "s9": "9. Filesystem Metadata (10,000 x 4KB) & Lifetime Diagnostics",
-        "k_meta": "Metadata Rate:          ", "meta_val": "Create {c} f/s | Stat {s} f/s | Read {r} f/s | Unlink {d} f/s",
+        "k_meta": "Metadata Rate:", "meta_val": "Create {c} f/s | Stat {s} f/s\nRead {r} f/s | Unlink {d} f/s",
         "k_smart": "SMART Status:           ", "smart_poh": " (Power-On {h} h)",
         "k_ext4": "Ext4 Superblock:        ", "ext4_val": "Created {cr} | Mounts {mc} | Lifetime Writes {lw}",
         "k_url": "Online Report:          ",
@@ -2043,8 +2045,85 @@ def strip_ansi(s):
     return _ANSI_ESCAPE.sub("", s)
 
 
+def _char_width(ch):
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
 def _vis_width(s):
-    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in strip_ansi(s))
+    return sum(map(_char_width, strip_ansi(s)))
+
+
+_WRAP_SEPARATOR = re.compile(r" [|·](?= )|,(?= )")
+_WRAP_SLASH = re.compile(r"(?<![:/])/(?!/)")
+
+
+def _wrap_vis(text, max_cols):
+    """Wrap by terminal cells, closing and restoring SGR styles at line breaks."""
+    if max_cols < 2:
+        raise ValueError("Wrapping requires at least two columns")
+    text = str(text).replace("\t", "    ").replace("\r\n", "\n").replace("\r", "\n")
+    text = _ANSI_ESCAPE.sub(lambda m: m[0] if _SGR.fullmatch(m[0]) else "", text)
+    if "\n" not in text and _vis_width(text) <= max_cols:
+        return [text]
+
+    lines, style = [], {}
+    for raw in text.split("\n"):
+        chunks = _SGR.split(raw)
+        plain = "".join(chunks[::2])
+        marks, offset = {}, 0
+        for segment, sgr in zip(chunks[::2], chunks[1::2]):
+            offset += len(segment)
+            marks.setdefault(offset, []).append(sgr)
+
+        start = 0
+        while True:
+            end, cols = start, 0
+            while end < len(plain) and cols + _char_width(plain[end]) <= max_cols:
+                cols += _char_width(plain[end])
+                end += 1
+            cut = end
+            if end < len(plain):
+                # Include one lookahead character to recognize a boundary at the margin.
+                window = plain[start:end + 1]
+                stops = [m.end() for m in _WRAP_SEPARATOR.finditer(window) if m.end() <= end - start]
+                space = window.rfind(" ")
+                slashes = [m.end() for m in _WRAP_SLASH.finditer(window) if m.end() <= end - start]
+                if stops:
+                    cut = start + stops[-1]
+                elif space > 0 and window[:space].strip():
+                    cut = start + space
+                elif slashes:
+                    cut = start + slashes[-1]
+            visible_end = cut
+            if cut < len(plain):
+                visible_end = start + len(plain[start:cut].rstrip(" "))
+                while cut < len(plain) and plain[cut] == " ":
+                    cut += 1
+            parts = [f"{E}[{';'.join(style.values())}m"] if style else []
+            for i in range(start, cut + (cut == len(plain))):
+                for sgr in marks.get(i, ()):
+                    for code in sgr[2:-1].split(";"):
+                        if code in ("", "0"):
+                            style.clear()
+                        elif code in ANSI_COLOR_MAP or code == "39":
+                            style["fg"] = code
+                        elif code in ANSI_BG_MAP or code == "49":
+                            style["bg"] = code
+                        elif code in ("1", "22"):
+                            style["bold"] = code
+                        elif code in ("4", "24"):
+                            style["underline"] = code
+                    if i <= visible_end:
+                        parts.append(sgr)
+                if i < visible_end:
+                    parts.append(plain[i])
+            if style:
+                parts.append(C_RST)
+            lines.append("".join(parts))
+            if cut == len(plain):
+                break
+            start = cut
+    return lines
 
 
 def _pad_vis(s, width, align="left"):
@@ -2065,6 +2144,26 @@ def _num(value):
 def _fmt(value, digits=1, suffix=""):
     value = _num(value)
     return f"{value:.{digits}f}{suffix}" if value is not None else "—"
+
+
+def _fmt_cell(value, width, digits=1, suffix=""):
+    value = _num(value)
+    if value is None:
+        return "—"
+    fixed = f"{value:.{digits}f}{suffix}"
+    if len(fixed) <= width:
+        return fixed
+    for precision in range(width - len(suffix), 1, -1):
+        compact = f"{value:.{precision}g}{suffix}".replace("e+", "e")
+        if len(compact) <= width:
+            return compact
+    return f"{value:.1g}{suffix}".replace("e+", "e")
+
+
+def _tail_ms(value, width=9):
+    magnitude = abs(value or 0)
+    digits = 2 if magnitude < 100 else 1 if magnitude < 1000 else 0
+    return _fmt_cell(value, width, digits, "ms")
 
 
 def _sparkline(values):
@@ -2159,7 +2258,7 @@ def _fio_rows(value):
 
 _FIO_LABELS = {
     "RND8K_70_30": "Rand 8 KiB 70/30", "RND16K_70_30": "Rand 16 KiB 70/30",
-    "SEQ128K_50_50": "Seq 128 KiB 50/50", "BUF1M_50_50": "Buffered 1 MiB 50/50",
+    "SEQ128K_50_50": "Seq 128 KiB 50/50", "BUF1M_50_50": "Buf 1 MiB 50/50",
     "OLTP_8K_Q32": "OLTP 8 KiB Q32", "WEB_16K_Q8": "Web 16 KiB Q8",
     "WAL_4K_FSYNC1": "WAL 4 KiB fsync/1", "CONG_4K_FSYNC4": "Rand 4 KiB fsync/4",
     "PT_SEED_16K_32T": "PT Seed 16 KiB", "PT_HASH_256K_16T": "PT Hash 256 KiB",
@@ -2168,13 +2267,14 @@ _FIO_LABELS = {
 
 
 def _fio_label(name, include_direction=True):
-    match = re.fullmatch(r"(SEQ1M|RND4K)_([RW])_(Q\d+)", str(name))
+    name = str(name)
+    match = re.fullmatch(r"(SEQ1M|RND4K)_([RW])_(Q\d+)", name)
     if match:
         pattern, direction, depth = match.groups()
         block = "Seq 1 MiB" if pattern == "SEQ1M" else "Rand 4 KiB"
         operation = (" Read" if direction == "R" else " Write") if include_direction else ""
         return f"{block}{operation} {depth}"
-    return _FIO_LABELS.get(name, str(name))
+    return _FIO_LABELS.get(name, name)
 
 
 def _runtime_line(data, zh):
@@ -2237,31 +2337,55 @@ def build_sections(data, lang=None, site_url=None):
     s_url = site_url or data.get("site_url") or DEFAULT_SITE_URL
     skip = f"{C_BRED}{L['skip_txt']}{C_RST}"
     t, p = _mapping(data.get("topology")), _mapping(data.get("plan"))
-    label_w = 26
+    max_cols, label_w = 80, 22
     continuation = " " * label_w
 
-    def label(key, **kwargs):
-        return _pad_vis(L[key].format(**kwargs).rstrip(), label_w)
+    def value_lines(value, color=C_GRN, prefix="", width=max_cols):
+        wrapped = _wrap_vis(f"{color}{value}{C_RST}", width - label_w)
+        return (prefix or continuation) + ("\n" + continuation).join(wrapped)
 
-    def kv(key, value, color=C_GRN, **kwargs):
-        return f"{C_CYN}{label(key, **kwargs)}{color}{value}{C_RST}"
+    def kv(key, value, color=C_GRN, width=max_cols, ver=None):
+        label = L[key].format(ver=ver).rstrip()
+        if ver is not None and _vis_width(label) >= label_w:
+            label, value = L["k_gb_skip"], f"{ver} · {value}"
+        prefix = f"{C_CYN}{_pad_vis(label, label_w)}{C_RST}"
+        return value_lines(value, color, prefix, width)
 
     def fields(template, values, **keys):
         return L[template].format(**{name: _shown(values.get(key)) for name, key in keys.items()})
 
+    def centered(value):
+        return [" " * ((max_cols - _vis_width(line)) // 2) + line for line in _wrap_vis(value, max_cols)]
+
+    def bandwidth(bw, iops):
+        if not (bw or iops):
+            return "—"
+        count = _fmt(iops, 0)
+        full = f"{_fmt(bw, 1, 'MB/s')} ({count})"
+        if len(full) <= 20:
+            return full
+        compact = f"{_fmt(bw, 1, 'M')} ({count})"
+        if len(compact) <= 20:
+            return compact
+        return f"{_fmt_cell(bw, 9, 1, 'M')} ({_fmt_cell(iops, 8, 0)})"
+
     def disk_table(rows):
-        lines = [f"{C_CYN}{_pad_vis(L['th_item'], 20)} {_pad_vis(L['th_r'], 22)} {_pad_vis(L['th_w'], 22)} {'p95':>8} {'p99':>8}{C_RST}"]
+        lines = [f"{C_CYN}{_pad_vis(L['th_item'], 18)} {_pad_vis(L['th_r'], 20)} {_pad_vis(L['th_w'], 20)} {'p95':>9} {'p99':>9}{C_RST}"]
         for row in rows:
             r, w = (_num(row.get(k)) for k in ("r_iops", "w_iops"))
             bw_r, bw_w = (_num(row.get(k)) for k in ("r_bw_mbs", "w_bw_mbs"))
-            rs = f"{_fmt(bw_r, 1, 'MB/s')} ({r:.0f})" if r else "—"
-            ws = f"{_fmt(bw_w, 1, 'MB/s')} ({w:.0f})" if w else "—"
             tails = []
             for percentile in ("p95", "p99"):
                 vals = [_num(row.get(f"{direction}_{percentile}_ms")) for direction in ("r", "w")]
-                tails.append(_pad_vis(_fmt(max((v for v in vals if v is not None), default=None), 2, "ms"), 8, "right"))
+                tails.append(_pad_vis(_tail_ms(max((v for v in vals if v is not None), default=None)), 9, "right"))
             col = _color_bw(max(bw_r or 0, bw_w or 0))
-            lines.append(f"{C_CYN}{_pad_vis(_fio_label(row['name']), 20)}{C_RST} {col}{_pad_vis(rs, 22)} {_pad_vis(ws, 22)}{C_RST} {' '.join(tails)}")
+            name = _fio_label(row["name"])
+            if _vis_width(name) > 18 and re.fullmatch(r"(SEQ1M|RND4K)_[RW]_Q\d+", str(row["name"])):
+                name = name.replace(" Read ", " R ").replace(" Write ", " W ")
+            names = _wrap_vis(name, 18)
+            lines.append(f"{C_CYN}{_pad_vis(names[0], 18)}{C_RST} {col}{_pad_vis(bandwidth(bw_r, r), 20)} "
+                         f"{_pad_vis(bandwidth(bw_w, w), 20)}{C_RST} {' '.join(tails)}")
+            lines.extend(f"{C_CYN}{part}{C_RST}" for part in names[1:])
         return lines
 
     algorithm = L["algo_line"].format(gb=_shown(p.get("stress_file_gb")), mins=_shown(p.get("budget_total_min")))
@@ -2270,27 +2394,27 @@ def build_sections(data, lang=None, site_url=None):
     zh = lang == "zh"
     storage, environment, devices = _storage_summary(t, p, zh)
     sec_overview = [
-        "+" * 80,
-        f"               {C_B}{L['title']}: {C_CYN}{_shown(t.get('masked_ip'))}{C_RST}",
-        f"               {C_U}https://github.com/arimrs/DiskQuality{C_RST}",
-        f"                bash <(curl -sL {s_url})",
-        f"     {L['time_ver'].format(t=_shown(data.get('report_time')), v=_shown(data.get('version')))}",
-        f"     {algorithm}",
-        *([f"     {runtime}"] if runtime else []),
-        *([f"     {phase_summary}"] if phase_summary else []),
-        "+" * 80, L["s1"], f"{C_YEL}{L['grp_hw']}{C_RST}",
+        "+" * max_cols,
+        *centered(f"{C_B}{L['title']}: {C_CYN}{_shown(t.get('masked_ip'))}{C_RST}"),
+        *centered(f"{C_U}https://github.com/arimrs/DiskQuality{C_RST}"),
+        *centered(f"bash <(curl -sL {s_url})"),
+        *centered(L["time_ver"].format(t=_shown(data.get("report_time")), v=_shown(data.get("version")))),
+        *centered(algorithm),
+        *(centered(runtime) if runtime else []),
+        *(centered(phase_summary) if phase_summary else []),
+        "+" * max_cols, L["s1"], f"{C_YEL}{L['grp_hw']}{C_RST}",
         kv("k_virt", f"{_shown(t.get('virt'))} · {str(t.get('profile') or 'vps').upper()} ({_shown(t.get('arch'))})"),
         kv("k_os", _shown(t.get("os"))),
         kv("k_cpu", f" {_shown(t.get('cpu_model'))} ", C_INV),
-        f"{continuation}{C_INV} ╚═ {fields('cpu_sub', t, cores='cpu_cores', mhz='cpu_mhz', load='loadavg')} {C_RST}",
+        value_lines(f" ╚═ {fields('cpu_sub', t, cores='cpu_cores', mhz='cpu_mhz', load='loadavg')} ", C_INV),
         kv("k_mem", f" {fields('mem_val', t, mem='mem', swap='swap')} ", C_INV),
         kv("k_disk", f" {fields('disk_val', {**p, **t}, model='disk_model', tot='disk_total_gb', used='disk_used_gb', avail='disk_avail_gb')} ", C_INV),
         kv("k_dev", fields("dev_val", t, dev="mount_dev", fs="fs_type", rota="rotational", sched="scheduler")),
         kv("k_cache", fields("cache_val", {**t, "trim": L["trim_yes"] if t.get("trim_supported") else L["trim_no"] if "trim_supported" in t else "—"}, wc="write_cache", ra="read_ahead_kb", sec="sector", trim="trim")),
         kv("k_spec", fields("spec_val", {"ioengine": "libaio", "direct": 1, **p}, sgb="stress_file_gb", mgb="matrix_file_gb", ioe="ioengine", dir="direct"), C_YEL),
-        *([f"{C_CYN}{_pad_vis('存储布局：' if zh else 'Storage layout:', label_w)}{C_GRN}{storage}{C_RST}"] if storage else []),
-        *([f"{continuation}{devices}"] if devices and (t.get("multi_disk_detected") or t.get("hybrid_detected")) else []),
-        *([f"{C_CYN}{_pad_vis('运行环境：' if zh else 'Environment:', label_w)}{C_GRN}{environment}{C_RST}"] if environment else []),
+        *([kv("k_layout", storage)] if storage else []),
+        *([value_lines(devices, C_RST)] if devices and (t.get("multi_disk_detected") or t.get("hybrid_detected")) else []),
+        *([kv("k_env", environment)] if environment else []),
         "", f"{C_YEL}{L['grp_eval']}{C_RST}",
     ]
     d_sc = _mapping(_module(data, "disk_score"))
@@ -2302,7 +2426,7 @@ def build_sections(data, lang=None, site_url=None):
         )
         for d_idx, d_line in enumerate(fields("ds_sub", d_sc, **{k: k for k in _RADAR_KEYS}).split("\n")):
             prefix = "╚═ " if d_idx == 0 else "   "
-            sec_overview.append(f"{continuation}{C_GRN}{prefix}{d_line}{C_RST}")
+            sec_overview.append(value_lines(prefix + d_line))
     os_idx = _mapping(_module(data, "overselling"))
     score = _num(os_idx.get("score"))
     if score is not None:
@@ -2314,7 +2438,7 @@ def build_sections(data, lang=None, site_url=None):
         )
         for s_idx, s_line in enumerate(sub.split("\n")):
             prefix = "╚═ " if s_idx == 0 else "   "
-            sec_overview.append(f"{continuation}{C_GRN}{prefix}{s_line}{C_RST}")
+            sec_overview.append(value_lines(prefix + s_line))
     gb = _mapping(_module(data, "geekbench"))
     if gb:
         scores = "  ".join(f"{C_BG_GRN} {L[lbl]}: {_shown(gb.get(key))} {C_RST}" for lbl, key in (("gb_sc", "single_core"), ("gb_mc", "multi_core")))
@@ -2322,7 +2446,7 @@ def build_sections(data, lang=None, site_url=None):
         if gb.get("url"):
             sec_overview.append(kv("k_gb_url", f"{C_U}{gb['url']}"))
         if gb.get("note"):
-            sec_overview.append(f"{continuation}{C_YEL}{gb['note']}{C_RST}")
+            sec_overview.append(value_lines(gb["note"], C_YEL))
     else:
         sec_overview.append(kv("k_gb_skip", skip))
     sec_overview += ["", L["s2"]]
@@ -2377,7 +2501,7 @@ def build_sections(data, lang=None, site_url=None):
             avg = scale * (math.fsum(v / scale for v in values) / len(values))
             desc = "写入 最低 / 平均 / 峰值" if lang == "zh" else "Write min / avg / peak"
             sec_endurance.append(f"{C_CYN}{desc}  {C_GRN}{_sparkline(values)}{C_RST}  {min(values):.2f} / {avg:.2f} / {max(values):.2f} MB/s")
-        columns = (("min", L["th_min"], 6, 0, ""), ("stage", L["th_stg"], 16, 0, ""),
+        columns = (("min", L["th_min"], 6, 0, ""), ("stage", L["th_stg"], 15, 0, ""),
                    ("r_mb", L["th_rmb"], 8, 2, ""), ("w_mb", L["th_wmb"], 8, 2, ""),
                    ("r_s", "r/s", 8, 1, ""), ("w_s", "w/s", 8, 1, ""),
                    ("w_await", "w_await", 9, 2, "ms"), ("util", "%util", 7, 1, "%"))
@@ -2386,10 +2510,16 @@ def build_sections(data, lang=None, site_url=None):
         for pt in timeline:
             stage = L["stg_seq"] if _sequential(pt, p) else L["stg_mix"]
             minute = _num(pt.get("min"))
-            minute = L["min_fmt"].format(m=int(minute)).rstrip() if minute is not None else "—"
-            cells = [_pad_vis(minute, 6), _pad_vis(stage, 16)]
-            cells.extend(_pad_vis(_fmt(pt.get(k), digits, unit), width, "right")
-                         for k, _, width, digits, unit in columns[2:])
+            min_label = L["min_fmt"].format(m=int(minute)).rstrip() if minute is not None else "—"
+            if _vis_width(min_label) > 6:
+                min_label = _fmt_cell(minute, 6, 0)
+            cells = [_pad_vis(min_label, 6), _pad_vis(stage, 15)]
+            for k, _, width, digits, unit in columns[2:]:
+                value = _num(pt.get(k))
+                if k in ("r_s", "w_s") and abs(value or 0) >= 10000:
+                    digits = 0
+                cell = _tail_ms(value, width) if k == "w_await" else _fmt_cell(value, width, digits, unit)
+                cells.append(_pad_vis(cell, width, "right"))
             col = C_GRN if (_num(pt.get("w_mb")) or 0) >= 50 else C_YEL
             sec_endurance.append(f"{' '.join(cells[:2])} {col}{' '.join(cells[2:4])}{C_RST} {' '.join(cells[4:])}")
     if len(sec_endurance) == 1:
@@ -2399,7 +2529,7 @@ def build_sections(data, lang=None, site_url=None):
     net = _mapping(_module(data, "network"))
     hubs = _rows(net.get("hubs"))
     if hubs:
-        sec_netip.append(f"{C_CYN}{_pad_vis(L['th_node'], 28)} {_pad_vis(L['th_rtt'], 29)} {_pad_vis(L['th_loss'], 8, 'right')}{C_RST}")
+        sec_netip.append(f"{C_CYN}{_pad_vis(L['th_node'], 26)} {_pad_vis(L['th_rtt'], 28)} {_pad_vis(L['th_loss'], 7, 'right')}{C_RST}")
         for h in hubs:
             name = _shown(h.get("hub"))
             reg = _hub_region(name)
@@ -2407,12 +2537,16 @@ def build_sections(data, lang=None, site_url=None):
             avg = _num(h.get("avg"))
             rtt = " / ".join(_fmt(h.get(k)) for k in ("min", "avg", "max")) + " ms" if avg is not None and avg >= 0 else ("超时" if lang == "zh" else "Timeout") if avg is not None else "—"
             col = C_GRN if avg is not None and 0 <= avg < 120 else C_YEL if avg is not None and avg >= 0 else C_RED
-            sec_netip.append(f"{C_CYN}{_pad_vis(h_lbl, 28)}{C_RST} {col}{_pad_vis(rtt, 29)}{C_RST} {_pad_vis(_fmt(h.get('loss'), 0, '%'), 8, 'right')}")
+            loss = _pad_vis(_fmt_cell(h.get("loss"), 7, 0, "%"), 7, "right")
+            for i, (hub_line, rtt_line) in enumerate(itertools.zip_longest(
+                    _wrap_vis(h_lbl, 26), _wrap_vis(rtt, 28), fillvalue="")):
+                line = f"{C_CYN}{_pad_vis(hub_line, 26)}{C_RST} {col}{_pad_vis(rtt_line, 28)}{C_RST}"
+                sec_netip.append(f"{line} {loss}" if i == 0 else line)
     dl = _rows(net.get("downloads"))
     if dl:
         for i, d in enumerate(dl):
             line = f"{_shown(d.get('name'))}: {_shown(d.get('mbs'))} MB/s ({_shown(d.get('mbps'))} Mbps)"
-            sec_netip.append(kv("k_dl", line) if i == 0 else f"{continuation}{C_GRN}{line}{C_RST}")
+            sec_netip.append(kv("k_dl", line) if i == 0 else value_lines(line))
     if not hubs and not dl:
         sec_netip.append(kv("k_res", skip))
 
@@ -2450,19 +2584,8 @@ def build_sections(data, lang=None, site_url=None):
         if comp is not None:
             sec_netip.append(kv("k_risk", f" {comp:.1f} / 100 · {L.get(f'risk_{tier}', tier)} {C_RST} {C_YEL}{_mini_bar(comp)}", risk_colors.get(tier, C_BG_YEL)))
         srcs = [f"{_shown(x.get('api'))}: {_shown(x.get('raw'))}" for x in _rows(ipq.get("risk_sources"))]
-        src_lines = []
-        cur = ""
-        for item in srcs:
-            cand = f"{cur} | {item}" if cur else item
-            if cur and _vis_width(cand) > 58:
-                src_lines.append(cur)
-                cur = item
-            else:
-                cur = cand
-        if cur:
-            src_lines.append(cur)
-        for i, part in enumerate(src_lines):
-            sec_netip.append(kv("k_risk_src", part) if i == 0 else f"{continuation}{C_GRN}{part}{C_RST}")
+        if srcs:
+            sec_netip.append(kv("k_risk_src", " | ".join(srcs)))
         tally = f"{_shown(ipq.get('denied_count'))}/{_shown(ipq.get('total_probes'))}"
         if isinstance(ipq.get("restricted_count"), int):
             tally += f" · ◐ {ipq['restricted_count']}"
@@ -2472,8 +2595,11 @@ def build_sections(data, lang=None, site_url=None):
         colors = {"pass": C_GRN, "restricted": C_YEL, "denied": C_RED, "unknown": C_RST}
         for pr in _rows(ipq.get("probes")):
             state, display = _platform_display(pr)
-            probes.append(f"{colors[state]}{_pad_vis(display, 32)}{C_RST}")
-        sec_netip.extend("  " + "  ".join(probes[i:i + 2]).rstrip() for i in range(0, len(probes), 2))
+            probes.append([f"{colors[state]}{part}{C_RST}" for part in _wrap_vis(display, 36)])
+        for i in range(0, len(probes), 2):
+            left, right = probes[i], probes[i + 1] if i + 1 < len(probes) else []
+            for a, b in itertools.zip_longest(left, right, fillvalue=""):
+                sec_netip.append(f"  {_pad_vis(a, 36)}  {b}" if b else f"  {a}")
     else:
         sec_netip.append(kv("k_res", skip))
 
@@ -2481,23 +2607,24 @@ def build_sections(data, lang=None, site_url=None):
     m = _mapping(_module(data, "metadata", "meta"))
     life = _mapping(_module(data, "lifetime", "meta"))
     if m:
-        sec_meta.append(kv("k_meta", fields("meta_val", m, c="create_fps", s="stat_fps", r="read_fps", d="delete_fps")))
+        sec_meta.append(kv("k_meta", fields("meta_val", m, c="create_fps", s="stat_fps", r="read_fps", d="delete_fps"), width=76))
     if life:
         poh = life.get("smart_power_on_hours")
         hours = L["smart_poh"].format(h=poh) if poh is not None else ""
-        sec_meta += [kv("k_smart", f"{_shown(life.get('smart_raw_status'))}{hours}", C_YEL),
-                     kv("k_ext4", fields("ext4_val", life, cr="fs_created", mc="mount_count", lw="lifetime_writes"))]
+        sec_meta += [kv("k_smart", f"{_shown(life.get('smart_raw_status'))}{hours}", C_YEL, width=76),
+                     kv("k_ext4", fields("ext4_val", life, cr="fs_created", mc="mount_count", lw="lifetime_writes"), width=76)]
     if not m and not life:
         sec_meta.append(kv("k_res", skip))
 
-    footer = ["=" * 80]
+    footer = ["=" * max_cols]
     if data.get("report_url"):
         footer.append(kv("k_url", f"{C_U}{data['report_url']}"))
-    parts = (sec_overview, sec_disk, sec_endurance, sec_netip, sec_meta)
-    return {
-        "full": "\n\n".join("\n".join(part) for part in parts) + "\n" + "\n".join(footer),
-        **{key: "\n".join(part) for key, part in zip(REPORT_PAGES[1:], parts)},
-    }
+    sections = {}
+    for key, part in zip(REPORT_PAGES[1:], (sec_overview, sec_disk, sec_endurance, sec_netip, sec_meta)):
+        width = 76 if key == "meta" else max_cols
+        sections[key] = "\n".join(line for entry in part for line in _wrap_vis(entry, width))
+    full = "\n\n".join(sections.values()) + "\n" + "\n".join(footer)
+    return {"full": full, **sections}
 
 
 def render_p2_ansi(data, lang=None, site_url=None):
@@ -2554,9 +2681,9 @@ def parse_ansi_spans(line):
 
 
 def render_ansi_to_svg_str(ansi_text, title=None):
-    """Render crisp, high-legibility 23px terminal cells sized tightly to content width."""
+    """Render 24px terminal text on a canvas sized tightly to its visual columns."""
     lines = str(ansi_text).split("\n")
-    cell, line_height, pad_x, first_y = 13.4, 40, 24, 78
+    cell, line_height, pad_x, first_y = 12.2, 40, 22, 76
     parsed = []
     for line in lines:
         spans = []
@@ -2570,27 +2697,27 @@ def render_ansi_to_svg_str(ansi_text, title=None):
                     column += count
                 else:
                     expanded.append(ch)
-                    column += _vis_width(ch)
+                    column += _char_width(ch)
             spans.append(("".join(expanded), fg, bg, bold, ul))
         parsed.append((spans, column))
 
-    content_cols = max(68, max((n for _, n in parsed), default=68))
-    width = math.ceil(content_cols * cell + pad_x * 2 + 12)
+    content_cols = max(66, max((n for _, n in parsed), default=66))
+    width = math.ceil(content_cols * cell + pad_x * 2 + 8)
     height = first_y + (len(lines) - 1) * line_height + 32
     badge = "DiskQuality · Objective Telemetry"
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="terminal-title">',
         f'<title id="terminal-title">{_svg_escape(title or badge)}</title>',
-        '<defs><linearGradient id="terminal-bg" x2="0" y2="1"><stop stop-color="#12151c"/><stop offset="1" stop-color="#171b24"/></linearGradient>',
+        '<defs><linearGradient id="terminal-bg" x2="0" y2="1"><stop stop-color="#0d1117"/><stop offset="1" stop-color="#131922"/></linearGradient>',
         '<linearGradient id="terminal-accent"><stop stop-color="#22c55e"/><stop offset=".5" stop-color="#06b6d4"/><stop offset="1" stop-color="#6366f1"/></linearGradient>',
         f'<clipPath id="terminal-frame"><rect x=".5" y=".5" width="{width - 1}" height="{height - 1}" rx="12"/></clipPath></defs>',
-        f'<rect x=".5" y=".5" width="{width - 1}" height="{height - 1}" rx="12" fill="url(#terminal-bg)" stroke="#2a3244"/>',
+        f'<rect x=".5" y=".5" width="{width - 1}" height="{height - 1}" rx="12" fill="url(#terminal-bg)" stroke="#2b3648"/>',
         '<rect y="1" width="100%" height="4" fill="url(#terminal-accent)" clip-path="url(#terminal-frame)"/>',
-        f'<line x1="1" x2="{width - 1}" y1="45.5" y2="45.5" stroke="#2a3244"/>',
+        f'<line x1="1" x2="{width - 1}" y1="44.5" y2="44.5" stroke="#2b3648"/>',
         '<circle cx="25" cy="24" r="4.5" fill="#a36879"/><circle cx="41" cy="24" r="4.5" fill="#a89267"/><circle cx="57" cy="24" r="4.5" fill="#689083"/>',
-        f'<rect x="{width - 280}" y="11" width="256" height="26" rx="13" fill="#1d2431" stroke="#2a3244"/>',
-        f'<text x="{width - 152}" y="29" text-anchor="middle" fill="#b4c3d8" font-family="system-ui,sans-serif" font-size="13" font-weight="600">{_svg_escape(badge)}</text>',
-        '<g font-family="Sarasa Mono SC,Cascadia Mono,Consolas,Microsoft YaHei,PingFang SC,Noto Sans Mono CJK SC,monospace" font-size="23" xml:space="preserve" style="white-space:pre">',
+        f'<rect x="{width - 280}" y="10" width="256" height="26" rx="13" fill="#1d2431" stroke="#2b3648"/>',
+        f'<text x="{width - 152}" y="28" text-anchor="middle" fill="#b4c3d8" font-family="system-ui,sans-serif" font-size="13.5" font-weight="600">{_svg_escape(badge)}</text>',
+        '<g font-family="Sarasa Mono SC,Cascadia Mono,Consolas,Microsoft YaHei,PingFang SC,Noto Sans Mono CJK SC,monospace" font-size="24" xml:space="preserve" style="white-space:pre">',
     ]
     for idx, (spans, _) in enumerate(parsed):
         y = first_y + idx * line_height
@@ -2598,11 +2725,12 @@ def render_ansi_to_svg_str(ansi_text, title=None):
         if re.fullmatch(r"\+{4,}|={4,}", label):
             svg.append(f'<line x1="{pad_x}" x2="{width - pad_x}" y1="{y - 7}" y2="{y - 7}" stroke="#344055" stroke-width="1.4"/>')
             continue
+        heading = re.match(r"(?:[一二三四五六七八九]、|[1-9]\. )", label)
         cur_x = pad_x
         for txt, fg, bg, bold, ul in spans:
             px_w = _vis_width(txt) * cell
             if bg:
-                svg.append(f'<rect x="{cur_x - 3:.1f}" y="{y - 23}" width="{px_w + 6:.1f}" height="32" rx="5" fill="{bg}"/>')
+                svg.append(f'<rect x="{cur_x - 3:.1f}" y="{y - 24}" width="{px_w + 6:.1f}" height="32" rx="5" fill="{bg}"/>')
                 if bg == "#e2e8f0":
                     fg = "#0f172a"
                 elif bg == "#16a34a":
@@ -2611,6 +2739,8 @@ def render_ansi_to_svg_str(ansi_text, title=None):
                     fg = "#10131c"
                 else:
                     fg = "#ffffff"
+            elif heading:
+                fg, bold = "#f8fafc", True
             # Place padded columns explicitly for SVG engines that use their own
             # font metrics for textLength or trim leading and trailing whitespace.
             text_x = cur_x
@@ -2699,6 +2829,7 @@ class _VisualSVG:
         self.parts.append(f'<circle cx="{x:g}" cy="{y:g}" r="{r:g}" fill="{fill}"/>')
 
     def text(self, x, y, value, width, size=14, color=_CARD_MUTED, weight=500, anchor="start"):
+        size += 2
         value = _fit_svg_text(value, width, size)
         self.parts.append(f'<text x="{x:g}" y="{y:g}" fill="{color}" font-size="{size}" font-weight="{weight}" text-anchor="{anchor}">{html.escape(value)}</text>')
 
@@ -2963,17 +3094,17 @@ def render_visual_card_svg(data, lang=None, site_url=None):
     svg.rect(1, 1, 1198, height - 2, "none", 21, "#232d42")
     svg.rect(24, 24, 1152, hero_h, "url(#card-hero)", 17, "#2a3c51")
     svg.rect(25, 25, 1150, hero_h - 2, "url(#card-grid)", 16)
-    svg.rect(44, 48, 34, 5, "url(#card-accent)", 2.5)
+    svg.rect(44, 41, 34, 5, "url(#card-accent)", 2.5)
     identity = ("客观存储遥测" if zh else "OBJECTIVE STORAGE TELEMETRY")
     if data.get("sample_preview") is True:
         identity += " · " + ("示例数据" if zh else "SAMPLE DATA")
-    svg.text(88, 56, identity, 460, 14.5, "#92e7da", 750)
-    svg.text(42, 120, "DiskQuality", 505, 62, _CARD_INK, 790)
-    svg.pill(44, 142, 184, data.get("version") or VERSION, _CARD_GREEN, 12.5, 28)
-    svg.pill(234, 142, 120, t.get("masked_ip"), _CARD_CYAN, 12.5, 28)
+    svg.text(88, 49, identity, 460, 14.5, "#92e7da", 750)
+    svg.text(42, 124, "DiskQuality", 505, 62, _CARD_INK, 790)
+    svg.pill(44, 142, 198, data.get("version") or VERSION, _CARD_GREEN, 12.5, 28)
+    svg.pill(248, 142, 120, t.get("masked_ip"), _CARD_CYAN, 12.5, 28)
     plat_parts = [str(t[k]).replace(" (VDS)", "") for k in ("profile", "virt", "arch") if t.get(k)]
     platform = " / ".join(dict.fromkeys(plat_parts))
-    svg.pill(360, 142, 196, platform or "—", _CARD_VIOLET, 12.5, 28)
+    svg.pill(374, 142, 182, platform or "—", _CARD_VIOLET, 12.5, 28)
     svg.line(570, 44, 570, 200, "#33475c")
     svg.text(592, 58, "CPU", 56, 13.5, "#92e7da", 740)
     svg.text(652, 58, t.get("cpu_model"), 394, 16, _CARD_INK, 680)

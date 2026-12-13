@@ -14,11 +14,17 @@ import time
 import json
 import html
 import shlex
+import signal
 import secrets
 import threading
+import importlib
+from importlib.util import spec_from_file_location
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from queue import SimpleQueue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import ModuleType
+from typing import NamedTuple
 from urllib.parse import quote
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -34,12 +40,130 @@ TAIPEI_TZ = timezone(timedelta(hours=8))
 
 os.makedirs(DATA_DIR, exist_ok=True)
 sys.path.insert(0, APP_DIR)
-import disk_bench_core as core
 
 _RATE_LOCK = threading.Lock()
 _RATE_MAP = {}
 _STATS_RATE_MAP = {}
 _STATS_LOCK = threading.Lock()
+_RELOAD_LOCK = threading.Lock()
+_RELOAD_INTERVAL = 1.5
+_LAST_RELOAD_CHECK = float("-inf")
+_RUNTIME_FILES = tuple(Path(APP_DIR) / name for name in (
+    "disk_bench_core.py", "run.sh", "web/telemetry.css", "web/telemetry.js",
+))
+_CORE_MODULE = "_diskquality_runtime_core"
+_FAILED_MTIMES = None
+
+
+class _Runtime(NamedTuple):
+    core: ModuleType
+    core_py: bytes
+    run_sh: bytes
+    css: str
+    js: str
+    mtimes: tuple
+    reloaded_at: str
+
+
+_RUNTIME = None
+
+
+class _CoreSource:
+    """Resolve the staged module to the exact source bytes in the new snapshot."""
+
+    def __init__(self, source):
+        self.source = source
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == _CORE_MODULE:
+            return spec_from_file_location(fullname, _RUNTIME_FILES[0], loader=self)
+        return None
+
+    def exec_module(self, module):
+        exec(compile(self.source, module.__file__, "exec"), module.__dict__)
+
+
+def _reload_core(source):
+    # importlib.reload mutates its argument. Use a fresh module so old requests
+    # retain their original globals even if execution fails partway through.
+    previous = sys.modules.get(_CORE_MODULE)
+    candidate = ModuleType(_CORE_MODULE)
+    loader = _CoreSource(source)
+    sys.modules[_CORE_MODULE] = candidate
+    sys.meta_path.insert(0, loader)
+    try:
+        candidate = importlib.reload(candidate)
+        # Check the rendering entry points before serving the new generation.
+        sample = {"topology": {}}
+        sections = candidate.build_sections(sample)
+        candidate.render_ansi_to_svg_str(sections["full"])
+        candidate.render_visual_card_svg(sample)
+        candidate.render_nodeseek_md(sample)
+        candidate.render_standard_md(sample)
+        return candidate
+    except (Exception, SystemExit):
+        if previous is None:
+            sys.modules.pop(_CORE_MODULE, None)
+        else:
+            sys.modules[_CORE_MODULE] = previous
+        raise
+    finally:
+        sys.meta_path.remove(loader)
+
+
+def reload_runtime(force=False):
+    """Return a consistent runtime, keeping the last good generation on failure."""
+    global _RUNTIME, _LAST_RELOAD_CHECK, _FAILED_MTIMES
+    if not force and time.monotonic() - _LAST_RELOAD_CHECK < _RELOAD_INTERVAL:
+        return _RUNTIME
+    if not _RELOAD_LOCK.acquire(blocking=force or _RUNTIME is None):
+        return _RUNTIME
+    try:
+        now = time.monotonic()
+        if not force and now - _LAST_RELOAD_CHECK < _RELOAD_INTERVAL:
+            return _RUNTIME
+        _LAST_RELOAD_CHECK = now
+        mtimes = None
+        try:
+            mtimes = tuple(path.stat().st_mtime_ns for path in _RUNTIME_FILES)
+            if not force and _RUNTIME and mtimes in (_RUNTIME.mtimes, _FAILED_MTIMES):
+                return _RUNTIME
+            source, launcher, css, js = (path.read_bytes() for path in _RUNTIME_FILES)
+            if mtimes != tuple(path.stat().st_mtime_ns for path in _RUNTIME_FILES):
+                raise OSError("Runtime files changed while being read")
+            site = SITE_URL.encode("utf-8")
+            launcher = re.sub(rb"https://(?:your-domain\.example|test\.sakurado\.top)", lambda _: site, launcher)
+            css, js = css.decode("utf-8"), js.decode("utf-8")
+            same_core = _RUNTIME and mtimes[0] == _RUNTIME.mtimes[0] and source == _RUNTIME.core_py
+            core = _RUNTIME.core if same_core else _reload_core(source)
+            _RUNTIME = _Runtime(core, source, launcher, css, js, mtimes, datetime.now(timezone.utc).isoformat())
+            _FAILED_MTIMES = None
+        except (Exception, SystemExit) as exc:
+            print(f"DiskQuality runtime reload failed: {exc}", file=sys.stderr, flush=True)
+            if _RUNTIME is None:
+                raise
+            # Retry transient filesystem failures on later requests.
+            _FAILED_MTIMES = None if isinstance(exc, OSError) else mtimes
+        return _RUNTIME
+    finally:
+        _RELOAD_LOCK.release()
+
+
+reload_runtime(force=True)
+
+
+def _install_reload_signal():
+    if not hasattr(signal, "SIGHUP"):
+        return
+    requests = SimpleQueue()
+
+    def reload_on_signal():
+        while True:
+            requests.get()
+            reload_runtime(force=True)
+
+    signal.signal(signal.SIGHUP, lambda *_: requests.put(None))
+    threading.Thread(target=reload_on_signal, name="diskquality-reload", daemon=True).start()
 
 
 def safe_json_for_script(obj):
@@ -116,11 +240,6 @@ def get_or_hit_stats(hit=False):
             "today_runs": st["today"],
         }
 
-with open(os.path.join(APP_DIR, "run.sh"), "rb") as _f:
-    RUN_SH_BYTES = _f.read().replace(b"https://your-domain.example", SITE_URL.encode("utf-8"))
-with open(os.path.join(APP_DIR, "disk_bench_core.py"), "rb") as _f:
-    CORE_PY_BYTES = _f.read()
-
 
 def cleanup_expired():
     if TTL_SECONDS <= 0 and MAX_REPORTS <= 0:
@@ -170,9 +289,6 @@ def load_valid_report(rid):
         return sanitize_report_payload(json.load(f)), rem
 
 
-_WEB_DIR = Path(APP_DIR) / "web"
-_WEB_CSS = (_WEB_DIR / "telemetry.css").read_text(encoding="utf-8")
-_WEB_JS = (_WEB_DIR / "telemetry.js").read_text(encoding="utf-8")
 _LANGUAGE_PICKER = """
 <div class="chips lang-switch" role="group" data-label-aria="language">
   <button type="button" class="chip" data-lang="zh" lang="zh-CN">中</button>
@@ -188,7 +304,7 @@ _FAVICON = "data:image/svg+xml," + quote(
 )
 
 
-def _studio_html(lang, title, body, payload, private=False):
+def _studio_html(lang, title, body, payload, runtime, private=False):
     privacy = ('<meta name="robots" content="noindex, nofollow, noarchive">\n'
                '<meta name="referrer" content="no-referrer">') if private else ""
     # Legacy uploads may contain non-finite numbers from Python's JSON encoder.
@@ -201,14 +317,14 @@ def _studio_html(lang, title, body, payload, private=False):
 <html lang="{'zh-CN' if lang == 'zh' else 'en'}">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
 {privacy}
-<title>{core._svg_escape(title)}</title>
+<title>{runtime.core._svg_escape(title)}</title>
 <link rel="icon" type="image/svg+xml" href="{_FAVICON}">
-<style>{_WEB_CSS}</style>
+<style>{runtime.css}</style>
 </head>
 <body>{body}
 <div class="toast" id="toast" role="status"></div>
 <script id="payload" type="application/json">{serial}</script>
-<script>{_WEB_JS}</script>
+<script>{runtime.js}</script>
 </body></html>"""
 
 
@@ -232,7 +348,9 @@ _HOME_FEATURES = (
 )
 
 
-def render_home_html():
+def render_home_html(runtime=None):
+    runtime = runtime or reload_runtime()
+    core = runtime.core
     st = get_or_hit_stats(hit=False)
     command = f"bash <(curl -sL {shlex.quote(SITE_URL)})"
     version = html.escape(core.VERSION)
@@ -286,10 +404,12 @@ def render_home_html():
 </div>"""
     return _studio_html("zh", f"DiskQuality {core.VERSION}", body, {
         "lang": "zh", "command": command, "taipei": st["taipei_time"],
-    })
+    }, runtime)
 
 
-def render_report_html(rid, data, rem_sec):
+def render_report_html(rid, data, rem_sec, runtime=None):
+    runtime = runtime or reload_runtime()
+    core = runtime.core
     # Reports rendered directly and old files on disk share the same privacy boundary as uploads.
     topo = core._mapping(data.get("topology"))
     data = sanitize_report_payload({**data, "topology": dict(topo)})
@@ -389,7 +509,7 @@ def render_report_html(rid, data, rem_sec):
             "markdown": core.render_standard_md(data, lang=lang, site_url=SITE_URL),
         },
     }
-    return _studio_html(lang, f"DiskQuality · {masked_ip}", body, payload, private=True)
+    return _studio_html(lang, f"DiskQuality · {masked_ip}", body, payload, runtime, private=True)
 
 
 def _missing_report_html():
@@ -439,14 +559,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self): self.do_GET()
 
     def do_GET(self):
+        runtime = reload_runtime()
+        core = runtime.core
         path = self.path.split("?", 1)[0]
         ua = (self.headers.get("User-Agent") or "").lower()
         if path == "/robots.txt":
             return self._send(200, "User-agent: *\nDisallow: /r/\nDisallow: /api/\n", "text/plain; charset=utf-8", cache="public, max-age=3600")
-        if path == "/" and ("curl" in ua or "wget" in ua or "raw=1" in self.path):
-            return self._send(200, RUN_SH_BYTES, "text/plain; charset=utf-8", cache="public, max-age=300")
-        if path == "/run.sh": return self._send(200, RUN_SH_BYTES, "text/plain; charset=utf-8", cache="public, max-age=300")
-        if path == "/core.py": return self._send(200, CORE_PY_BYTES, "text/plain; charset=utf-8", cache="public, max-age=300")
+        if path == "/healthz":
+            reports = sum(file.is_file() for file in Path(DATA_DIR).glob("*.json"))
+            health = {"ok": True, "version": core.VERSION, "reports": reports, "reloaded_at": runtime.reloaded_at}
+            return self._send(200, json.dumps(health), "application/json")
+        if path == "/run.sh" or (path == "/" and ("curl" in ua or "wget" in ua or "raw=1" in self.path)):
+            return self._send(200, runtime.run_sh, "text/plain; charset=utf-8", cache="no-cache")
+        if path == "/core.py":
+            return self._send(200, runtime.core_py, "text/plain; charset=utf-8", cache="no-cache")
         if path == "/api/v1/stats":
             hit = "hit=1" in self.path
             if hit:
@@ -460,7 +586,7 @@ class Handler(BaseHTTPRequestHandler):
                         hist.append(now)
                         _STATS_RATE_MAP[ip] = hist
             return self._send(200, json.dumps(get_or_hit_stats(hit=hit)), "application/json", cache="no-store")
-        if path == "/": return self._send(200, render_home_html(), "text/html; charset=utf-8", cache="no-store")
+        if path == "/": return self._send(200, render_home_html(runtime), "text/html; charset=utf-8", cache="no-store")
 
         priv_hdrs = {"X-Robots-Tag": "noindex, nofollow, noarchive"}
         m_psvg = re.match(r"^/r/([A-Za-z0-9_-]+)/(card|full|overview|disk|endurance|netip|meta)\.svg$", path)
@@ -489,10 +615,11 @@ class Handler(BaseHTTPRequestHandler):
             rid = m_r.group(1)
             d, rem = load_valid_report(rid)
             if not d: return self._send(410, _missing_report_html(), extra_headers=priv_hdrs)
-            return self._send(200, render_report_html(rid, d, rem), cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
+            return self._send(200, render_report_html(rid, d, rem, runtime), cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
         return self._send(404, "Not Found", "text/plain")
 
     def do_POST(self):
+        reload_runtime()
         if self.path.split("?", 1)[0] == "/api/v1/record":
             ip = (self.headers.get("X-Real-IP") or self.client_address[0] or "unknown").split(",")[0].strip()
             now = time.time()
@@ -521,5 +648,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    _install_reload_signal()
     cleanup_expired()
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
