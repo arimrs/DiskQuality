@@ -117,10 +117,10 @@ I18N = {
         "k_gb": "CPU 跑分 ({ver})：   ", "k_gb_skip": "CPU 跑分 (Geekbench)：  ", "k_gb_url": "跑分详情：              ",
         "gb_sc": "单核", "gb_mc": "多核",
         "k_oscore": "超售指数 (越低越好)：   ",
-        "os_sub": "基准: 独服 {media} (0=独服水平, 100=极重超售) · 吞吐落差 {d_bw} | 4K落差 {d_4k} | 尾延迟 {d_lat} | 缓外掉速 {d_drop}",
+        "os_sub": "基准: 独服 {media} (0=独服, 100=重度)\n吞吐 {d_bw} | 4K {d_4k} | 尾延迟 {d_lat} | 缓外掉速 {d_drop}",
         "os_t0": "极低/接近独服", "os_t1": "轻度共享", "os_t2": "中度超售", "os_t3": "重度超售",
         "k_dscore": "硬盘综合评分 (越高越好)：",
-        "ds_sub": "顺序 {s_seq} | 4K随机 {s_4k} | 延迟 {s_lat} | 高并发 {s_conc} | 持久稳态 {s_sust} | 元数据 {s_meta}",
+        "ds_sub": "顺序 {s_seq} | 4K随机 {s_4k} | 延迟 {s_lat}\n高并发 {s_conc} | 持久稳态 {s_sust} | 元数据 {s_meta}",
         "s2": "二、底层访问与同步延迟基线 (ioping)",
         "k_res": "检测结果：              ",
         "k_seek": "Direct 随机寻道：       ", "k_cread": "Page Cache 缓存读：     ", "k_swrite": "持久化同步写 (fsync)：  ",
@@ -131,7 +131,7 @@ I18N = {
         "lbl_r": "读", "lbl_w": "写",
         "s6": "六、{gb}GB (50% 容量) 持久压测与逐分钟 iostat 时序",
         "k_seq": "阶段 A 顺序连续写：     ", "seq_val": "累计写入 {gb} GB | 均速 {bw} MB/s | p99={p99} ms",
-        "k_mix": "阶段 B 随机混合重载：   ", "mix_val": "读 {rbw} MB/s({riops} IOPS) | 写 {wbw} MB/s({wiops} IOPS) | p99={p99} ms",
+        "k_mix": "阶段 B 随机混合重载：   ", "mix_val": "读 {rbw}MB/s({riops}) | 写 {wbw}MB/s({wiops}) | p99={p99}ms",
         "th_min": "分钟", "th_stg": "阶段", "th_rmb": "读MB/s", "th_wmb": "写MB/s",
         "stg_seq": "50%容量顺序写", "stg_mix": "50%容量随机混合", "min_fmt": "第{m:02d}分",
         "s7": "七、国际互联能力与大文件下行吞吐 (PT / 备份拉取)",
@@ -180,10 +180,10 @@ I18N = {
         "k_gb": "CPU Score ({ver}): ", "k_gb_skip": "CPU Score (Geekbench):  ", "k_gb_url": "Score Details:          ",
         "gb_sc": "Single-Core", "gb_mc": "Multi-Core",
         "k_oscore": "Oversell Index (Lower↓):",
-        "os_sub": "Ref: Dedicated {media} (0=Dedicated, 100=Severe) · BW {d_bw} | 4K {d_4k} | TailLat {d_lat} | Drop {d_drop}",
+        "os_sub": "Ref: Dedicated {media} (0=Dedicated, 100=Severe)\nBW {d_bw} | 4K {d_4k} | TailLat {d_lat} | Drop {d_drop}",
         "os_t0": "Minimal / Near-Dedicated", "os_t1": "Light Sharing", "os_t2": "Moderate Overselling", "os_t3": "Heavy Overselling",
         "k_dscore": "Disk Score (Higher↑):   ",
-        "ds_sub": "Seq {s_seq} | 4K {s_4k} | Lat {s_lat} | Conc {s_conc} | Sust {s_sust} | Meta {s_meta}",
+        "ds_sub": "Seq {s_seq} | 4K {s_4k} | Lat {s_lat}\nConc {s_conc} | Sust {s_sust} | Meta {s_meta}",
         "s2": "2. Latency Baseline (ioping)",
         "k_res": "Result:                 ",
         "k_seek": "Direct Random Seek:     ", "k_cread": "Page Cache Read:        ", "k_swrite": "Sync Write (fsync):     ",
@@ -194,7 +194,7 @@ I18N = {
         "lbl_r": "R", "lbl_w": "W",
         "s6": "6. {gb}GB (50% Capacity) Endurance Stress & Per-Minute iostat",
         "k_seq": "Phase A Seq Write:      ", "seq_val": "Written {gb} GB | Avg {bw} MB/s | p99={p99} ms",
-        "k_mix": "Phase B Rand Mixed:     ", "mix_val": "R {rbw} MB/s({riops} IOPS) | W {wbw} MB/s({wiops} IOPS) | p99={p99} ms",
+        "k_mix": "Phase B Rand Mixed:     ", "mix_val": "R {rbw}MB/s({riops}) | W {wbw}MB/s({wiops}) | p99={p99}ms",
         "th_min": "Min", "th_stg": "Phase", "th_rmb": "R MB/s", "th_wmb": "W MB/s",
         "stg_seq": "50% Seq Write", "stg_mix": "50% Rand Mix", "min_fmt": "M{m:02d}  ",
         "s7": "7. Global Connectivity & Bulk Download Throughput (PT / Backup)",
@@ -2237,10 +2237,11 @@ def build_sections(data, lang=None, site_url=None):
     s_url = site_url or data.get("site_url") or DEFAULT_SITE_URL
     skip = f"{C_BRED}{L['skip_txt']}{C_RST}"
     t, p = _mapping(data.get("topology")), _mapping(data.get("plan"))
-    continuation = " " * 32
+    label_w = 26
+    continuation = " " * label_w
 
     def label(key, **kwargs):
-        return _pad_vis(L[key].format(**kwargs).rstrip(), 32)
+        return _pad_vis(L[key].format(**kwargs).rstrip(), label_w)
 
     def kv(key, value, color=C_GRN, **kwargs):
         return f"{C_CYN}{label(key, **kwargs)}{color}{value}{C_RST}"
@@ -2249,18 +2250,18 @@ def build_sections(data, lang=None, site_url=None):
         return L[template].format(**{name: _shown(values.get(key)) for name, key in keys.items()})
 
     def disk_table(rows):
-        lines = [f"{C_CYN}{_pad_vis(L['th_item'], 22)} {_pad_vis(L['th_r'], 24)} {_pad_vis(L['th_w'], 24)} {'p95':>9} {'p99':>9}{C_RST}"]
+        lines = [f"{C_CYN}{_pad_vis(L['th_item'], 20)} {_pad_vis(L['th_r'], 22)} {_pad_vis(L['th_w'], 22)} {'p95':>8} {'p99':>8}{C_RST}"]
         for row in rows:
             r, w = (_num(row.get(k)) for k in ("r_iops", "w_iops"))
             bw_r, bw_w = (_num(row.get(k)) for k in ("r_bw_mbs", "w_bw_mbs"))
-            rs = f"{_fmt(bw_r, 2, 'MB/s')} ({r:.0f})" if r else "—"
-            ws = f"{_fmt(bw_w, 2, 'MB/s')} ({w:.0f})" if w else "—"
+            rs = f"{_fmt(bw_r, 1, 'MB/s')} ({r:.0f})" if r else "—"
+            ws = f"{_fmt(bw_w, 1, 'MB/s')} ({w:.0f})" if w else "—"
             tails = []
             for percentile in ("p95", "p99"):
                 vals = [_num(row.get(f"{direction}_{percentile}_ms")) for direction in ("r", "w")]
-                tails.append(_pad_vis(_fmt(max((v for v in vals if v is not None), default=None), 2, "ms"), 9, "right"))
+                tails.append(_pad_vis(_fmt(max((v for v in vals if v is not None), default=None), 2, "ms"), 8, "right"))
             col = _color_bw(max(bw_r or 0, bw_w or 0))
-            lines.append(f"{C_CYN}{_pad_vis(_fio_label(row['name']), 22)}{C_RST} {col}{_pad_vis(rs, 24)} {_pad_vis(ws, 24)}{C_RST} {' '.join(tails)}")
+            lines.append(f"{C_CYN}{_pad_vis(_fio_label(row['name']), 20)}{C_RST} {col}{_pad_vis(rs, 22)} {_pad_vis(ws, 22)}{C_RST} {' '.join(tails)}")
         return lines
 
     algorithm = L["algo_line"].format(gb=_shown(p.get("stress_file_gb")), mins=_shown(p.get("budget_total_min")))
@@ -2287,29 +2288,33 @@ def build_sections(data, lang=None, site_url=None):
         kv("k_dev", fields("dev_val", t, dev="mount_dev", fs="fs_type", rota="rotational", sched="scheduler")),
         kv("k_cache", fields("cache_val", {**t, "trim": L["trim_yes"] if t.get("trim_supported") else L["trim_no"] if "trim_supported" in t else "—"}, wc="write_cache", ra="read_ahead_kb", sec="sector", trim="trim")),
         kv("k_spec", fields("spec_val", {"ioengine": "libaio", "direct": 1, **p}, sgb="stress_file_gb", mgb="matrix_file_gb", ioe="ioengine", dir="direct"), C_YEL),
-        *([f"{C_CYN}{_pad_vis('存储布局' if zh else 'Storage layout', 32)}{C_GRN}{storage}{C_RST}"] if storage else []),
+        *([f"{C_CYN}{_pad_vis('存储布局：' if zh else 'Storage layout:', label_w)}{C_GRN}{storage}{C_RST}"] if storage else []),
         *([f"{continuation}{devices}"] if devices and (t.get("multi_disk_detected") or t.get("hybrid_detected")) else []),
-        *([f"{C_CYN}{_pad_vis('运行环境' if zh else 'Environment', 32)}{C_GRN}{environment}{C_RST}"] if environment else []),
+        *([f"{C_CYN}{_pad_vis('运行环境：' if zh else 'Environment:', label_w)}{C_GRN}{environment}{C_RST}"] if environment else []),
         "", f"{C_YEL}{L['grp_eval']}{C_RST}",
     ]
     d_sc = _mapping(_module(data, "disk_score"))
     ds = _num(d_sc.get("score"))
     if ds is not None:
         ds_col = C_BG_GRN if ds >= 70 else C_BG_YEL if ds >= 45 else C_BG_RED
-        sec_overview += [
-            kv("k_dscore", f" {ds:.1f} / 100 · {_shown(d_sc.get('grade'))} {C_RST} {C_GRN}{_mini_bar(ds)}", ds_col),
-            f"{continuation}{C_GRN}╚═ {fields('ds_sub', d_sc, **{k: k for k in _RADAR_KEYS})}{C_RST}",
-        ]
+        sec_overview.append(
+            kv("k_dscore", f" {ds:.1f} / 100 · {_shown(d_sc.get('grade'))} {C_RST} {C_GRN}{_mini_bar(ds)}", ds_col)
+        )
+        for d_idx, d_line in enumerate(fields("ds_sub", d_sc, **{k: k for k in _RADAR_KEYS}).split("\n")):
+            prefix = "╚═ " if d_idx == 0 else "   "
+            sec_overview.append(f"{continuation}{C_GRN}{prefix}{d_line}{C_RST}")
     os_idx = _mapping(_module(data, "overselling"))
     score = _num(os_idx.get("score"))
     if score is not None:
         tier = _shown(os_idx.get("tier"))
         col = {"t0": C_BG_GRN, "t1": C_BG_GRN, "t2": C_BG_YEL, "t3": C_BG_RED}.get(tier, C_BG_YEL)
         sub = fields("os_sub", os_idx, media="media", d_bw="d_bw", d_4k="d_4k", d_lat="d_lat", d_drop="d_drop")
-        sec_overview += [
-            kv("k_oscore", f" {score:.1f} / 100 · {L.get(f'os_{tier}', tier)} {C_RST} {C_YEL}{_mini_bar(score)}", col),
-            f"{continuation}{C_GRN}╚═ {sub}{C_RST}",
-        ]
+        sec_overview.append(
+            kv("k_oscore", f" {score:.1f} / 100 · {L.get(f'os_{tier}', tier)} {C_RST} {C_YEL}{_mini_bar(score)}", col)
+        )
+        for s_idx, s_line in enumerate(sub.split("\n")):
+            prefix = "╚═ " if s_idx == 0 else "   "
+            sec_overview.append(f"{continuation}{C_GRN}{prefix}{s_line}{C_RST}")
     gb = _mapping(_module(data, "geekbench"))
     if gb:
         scores = "  ".join(f"{C_BG_GRN} {L[lbl]}: {_shown(gb.get(key))} {C_RST}" for lbl, key in (("gb_sc", "single_core"), ("gb_mc", "multi_core")))
@@ -2353,8 +2358,12 @@ def build_sections(data, lang=None, site_url=None):
             gb=_fmt(written / 1024**3 if written is not None else None, 2),
             bw=_shown(sw.get("w_bw_mbs")), p99=_shown(sw.get("w_p99_ms")))))
     if ms and not ms.get("error"):
-        sec_endurance.append(kv("k_mix", fields("mix_val", ms, rbw="r_bw_mbs", riops="r_iops",
-                                               wbw="w_bw_mbs", wiops="w_iops", p99="w_p99_ms"), C_YEL))
+        riops = _fmt(ms.get("r_iops"), 0)
+        wiops = _fmt(ms.get("w_iops"), 0)
+        sec_endurance.append(kv("k_mix", L["mix_val"].format(
+            rbw=_fmt(ms.get("r_bw_mbs"), 1), riops=riops,
+            wbw=_fmt(ms.get("w_bw_mbs"), 1), wiops=wiops,
+            p99=_fmt(ms.get("w_p99_ms"), 2)), C_YEL))
     retention = _retention_line(sus, lang == "zh")
     if retention:
         color = C_YEL if _mapping(sus.get("summary")).get("slc_drop_detected") else C_GRN
@@ -2368,17 +2377,17 @@ def build_sections(data, lang=None, site_url=None):
             avg = scale * (math.fsum(v / scale for v in values) / len(values))
             desc = "写入 最低 / 平均 / 峰值" if lang == "zh" else "Write min / avg / peak"
             sec_endurance.append(f"{C_CYN}{desc}  {C_GRN}{_sparkline(values)}{C_RST}  {min(values):.2f} / {avg:.2f} / {max(values):.2f} MB/s")
-        columns = (("min", L["th_min"], 6, 0, ""), ("stage", L["th_stg"], 18, 0, ""),
-                   ("r_mb", L["th_rmb"], 9, 2, ""), ("w_mb", L["th_wmb"], 9, 2, ""),
+        columns = (("min", L["th_min"], 6, 0, ""), ("stage", L["th_stg"], 16, 0, ""),
+                   ("r_mb", L["th_rmb"], 8, 2, ""), ("w_mb", L["th_wmb"], 8, 2, ""),
                    ("r_s", "r/s", 8, 1, ""), ("w_s", "w/s", 8, 1, ""),
-                   ("w_await", "w_await", 10, 2, "ms"), ("util", "%util", 8, 1, "%"))
+                   ("w_await", "w_await", 9, 2, "ms"), ("util", "%util", 7, 1, "%"))
         sec_endurance.append(C_CYN + " ".join(_pad_vis(h, w, "left" if k in ("min", "stage") else "right")
                                              for k, h, w, _, _ in columns) + C_RST)
         for pt in timeline:
             stage = L["stg_seq"] if _sequential(pt, p) else L["stg_mix"]
             minute = _num(pt.get("min"))
             minute = L["min_fmt"].format(m=int(minute)).rstrip() if minute is not None else "—"
-            cells = [_pad_vis(minute, 6), _pad_vis(stage, 18)]
+            cells = [_pad_vis(minute, 6), _pad_vis(stage, 16)]
             cells.extend(_pad_vis(_fmt(pt.get(k), digits, unit), width, "right")
                          for k, _, width, digits, unit in columns[2:])
             col = C_GRN if (_num(pt.get("w_mb")) or 0) >= 50 else C_YEL
@@ -2401,7 +2410,9 @@ def build_sections(data, lang=None, site_url=None):
             sec_netip.append(f"{C_CYN}{_pad_vis(h_lbl, 28)}{C_RST} {col}{_pad_vis(rtt, 29)}{C_RST} {_pad_vis(_fmt(h.get('loss'), 0, '%'), 8, 'right')}")
     dl = _rows(net.get("downloads"))
     if dl:
-        sec_netip.append(kv("k_dl", " | ".join(f"{_shown(d.get('name'))}: {_shown(d.get('mbs'))} MB/s ({_shown(d.get('mbps'))} Mbps)" for d in dl)))
+        for i, d in enumerate(dl):
+            line = f"{_shown(d.get('name'))}: {_shown(d.get('mbs'))} MB/s ({_shown(d.get('mbps'))} Mbps)"
+            sec_netip.append(kv("k_dl", line) if i == 0 else f"{continuation}{C_GRN}{line}{C_RST}")
     if not hubs and not dl:
         sec_netip.append(kv("k_res", skip))
 
@@ -2439,8 +2450,18 @@ def build_sections(data, lang=None, site_url=None):
         if comp is not None:
             sec_netip.append(kv("k_risk", f" {comp:.1f} / 100 · {L.get(f'risk_{tier}', tier)} {C_RST} {C_YEL}{_mini_bar(comp)}", risk_colors.get(tier, C_BG_YEL)))
         srcs = [f"{_shown(x.get('api'))}: {_shown(x.get('raw'))}" for x in _rows(ipq.get("risk_sources"))]
-        for i in range(0, len(srcs), 3):
-            part = " | ".join(srcs[i:i + 3])
+        src_lines = []
+        cur = ""
+        for item in srcs:
+            cand = f"{cur} | {item}" if cur else item
+            if cur and _vis_width(cand) > 58:
+                src_lines.append(cur)
+                cur = item
+            else:
+                cur = cand
+        if cur:
+            src_lines.append(cur)
+        for i, part in enumerate(src_lines):
             sec_netip.append(kv("k_risk_src", part) if i == 0 else f"{continuation}{C_GRN}{part}{C_RST}")
         tally = f"{_shown(ipq.get('denied_count'))}/{_shown(ipq.get('total_probes'))}"
         if isinstance(ipq.get("restricted_count"), int):
@@ -2452,7 +2473,7 @@ def build_sections(data, lang=None, site_url=None):
         for pr in _rows(ipq.get("probes")):
             state, display = _platform_display(pr)
             probes.append(f"{colors[state]}{_pad_vis(display, 32)}{C_RST}")
-        sec_netip.extend("  " + "  ".join(probes[i:i + 3]).rstrip() for i in range(0, len(probes), 3))
+        sec_netip.extend("  " + "  ".join(probes[i:i + 2]).rstrip() for i in range(0, len(probes), 2))
     else:
         sec_netip.append(kv("k_res", skip))
 
@@ -2533,9 +2554,9 @@ def parse_ansi_spans(line):
 
 
 def render_ansi_to_svg_str(ansi_text, title=None):
-    """Render aligned 17px terminal cells independently of installed font metrics."""
+    """Render crisp, high-legibility 23px terminal cells sized tightly to content width."""
     lines = str(ansi_text).split("\n")
-    cell, line_height, pad_x, first_y = 10.5, 29, 28, 62
+    cell, line_height, pad_x, first_y = 13.4, 40, 24, 78
     parsed = []
     for line in lines:
         spans = []
@@ -2553,8 +2574,9 @@ def render_ansi_to_svg_str(ansi_text, title=None):
             spans.append(("".join(expanded), fg, bg, bold, ul))
         parsed.append((spans, column))
 
-    width = max(1140, math.ceil(max(n for _, n in parsed) * cell + pad_x * 2 + 12))
-    height = first_y + (len(lines) - 1) * line_height + 27
+    content_cols = max(68, max((n for _, n in parsed), default=68))
+    width = math.ceil(content_cols * cell + pad_x * 2 + 12)
+    height = first_y + (len(lines) - 1) * line_height + 32
     badge = "DiskQuality · Objective Telemetry"
     svg = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="terminal-title">',
@@ -2563,24 +2585,24 @@ def render_ansi_to_svg_str(ansi_text, title=None):
         '<linearGradient id="terminal-accent"><stop stop-color="#22c55e"/><stop offset=".5" stop-color="#06b6d4"/><stop offset="1" stop-color="#6366f1"/></linearGradient>',
         f'<clipPath id="terminal-frame"><rect x=".5" y=".5" width="{width - 1}" height="{height - 1}" rx="12"/></clipPath></defs>',
         f'<rect x=".5" y=".5" width="{width - 1}" height="{height - 1}" rx="12" fill="url(#terminal-bg)" stroke="#2a3244"/>',
-        '<rect y="1" width="100%" height="3" fill="url(#terminal-accent)" clip-path="url(#terminal-frame)"/>',
-        f'<line x1="1" x2="{width - 1}" y1="39.5" y2="39.5" stroke="#2a3244"/>',
-        '<circle cx="23" cy="22" r="3.5" fill="#a36879"/><circle cx="37" cy="22" r="3.5" fill="#a89267"/><circle cx="51" cy="22" r="3.5" fill="#689083"/>',
-        f'<rect x="{width - 253}" y="11" width="230" height="22" rx="11" fill="#1d2431" stroke="#2a3244"/>',
-        f'<text x="{width - 138}" y="26" text-anchor="middle" fill="#a9b8ce" font-family="system-ui,sans-serif" font-size="11">{_svg_escape(badge)}</text>',
-        '<g font-family="Sarasa Mono SC,Cascadia Mono,Consolas,Microsoft YaHei,PingFang SC,Noto Sans Mono CJK SC,monospace" font-size="17" xml:space="preserve" style="white-space:pre">',
+        '<rect y="1" width="100%" height="4" fill="url(#terminal-accent)" clip-path="url(#terminal-frame)"/>',
+        f'<line x1="1" x2="{width - 1}" y1="45.5" y2="45.5" stroke="#2a3244"/>',
+        '<circle cx="25" cy="24" r="4.5" fill="#a36879"/><circle cx="41" cy="24" r="4.5" fill="#a89267"/><circle cx="57" cy="24" r="4.5" fill="#689083"/>',
+        f'<rect x="{width - 280}" y="11" width="256" height="26" rx="13" fill="#1d2431" stroke="#2a3244"/>',
+        f'<text x="{width - 152}" y="29" text-anchor="middle" fill="#b4c3d8" font-family="system-ui,sans-serif" font-size="13" font-weight="600">{_svg_escape(badge)}</text>',
+        '<g font-family="Sarasa Mono SC,Cascadia Mono,Consolas,Microsoft YaHei,PingFang SC,Noto Sans Mono CJK SC,monospace" font-size="23" xml:space="preserve" style="white-space:pre">',
     ]
     for idx, (spans, _) in enumerate(parsed):
         y = first_y + idx * line_height
         label = "".join(t for t, *_ in spans).strip()
         if re.fullmatch(r"\+{4,}|={4,}", label):
-            svg.append(f'<line x1="{pad_x}" x2="{width - pad_x}" y1="{y - 5.5}" y2="{y - 5.5}" stroke="#344055"/>')
+            svg.append(f'<line x1="{pad_x}" x2="{width - pad_x}" y1="{y - 7}" y2="{y - 7}" stroke="#344055" stroke-width="1.4"/>')
             continue
         cur_x = pad_x
         for txt, fg, bg, bold, ul in spans:
             px_w = _vis_width(txt) * cell
             if bg:
-                svg.append(f'<rect x="{cur_x - 2:.1f}" y="{y - 17}" width="{px_w + 4:.1f}" height="24" rx="4.5" fill="{bg}"/>')
+                svg.append(f'<rect x="{cur_x - 3:.1f}" y="{y - 23}" width="{px_w + 6:.1f}" height="32" rx="5" fill="{bg}"/>')
                 if bg == "#e2e8f0":
                     fg = "#0f172a"
                 elif bg == "#16a34a":
@@ -2683,23 +2705,23 @@ class _VisualSVG:
     def panel(self, x, y, w, h):
         self.rect(x, y, w, h, "#131926", 16, "#232d42")
 
-    def pill(self, x, y, w, value, color=_CARD_CYAN, size=11):
-        self.rect(x, y, w, 24, "#192437", 12, "#2a3b53")
-        self.text(x + w / 2, y + 16, value, w - 12, size, color, 700, "middle")
+    def pill(self, x, y, w, value, color=_CARD_CYAN, size=13.5, height=28):
+        self.rect(x, y, w, height, "#192437", height / 2, "#2a3b53")
+        self.text(x + w / 2, y + height * 0.67, value, w - 12, size, color, 700, "middle")
 
-    def bar(self, x, y, w, fraction, color=_CARD_GREEN, height=5):
+    def bar(self, x, y, w, fraction, color=_CARD_GREEN, height=6):
         self.rect(x, y, w, height, "#26344a", height / 2)
         if fraction is not None and fraction > 0:
             self.rect(x, y, w * min(fraction, 1), height, color, height / 2)
 
     def ring(self, x, y, score, color):
-        radius = 42
+        radius = 46
         length = 2 * math.pi * radius
-        self.parts.append(f'<circle cx="{x}" cy="{y}" r="{radius}" fill="none" stroke="#26344a" stroke-width="7"/>')
+        self.parts.append(f'<circle cx="{x}" cy="{y}" r="{radius}" fill="none" stroke="#26344a" stroke-width="8"/>')
         if score is not None and score > 0:
             offset = length * (1 - min(score, 100) / 100)
-            self.parts.append(f'<circle cx="{x}" cy="{y}" r="{radius}" fill="none" stroke="{color}" stroke-width="7" stroke-linecap="round" stroke-dasharray="{length:.4f} {length:.4f}" stroke-dashoffset="{offset:.4f}" transform="rotate(-90 {x} {y})"/>')
-        self.text(x, y + 7, "N/A" if score is None else _fmt(score), 77, 23, _CARD_INK, 760, "middle")
+            self.parts.append(f'<circle cx="{x}" cy="{y}" r="{radius}" fill="none" stroke="{color}" stroke-width="8" stroke-linecap="round" stroke-dasharray="{length:.4f} {length:.4f}" stroke-dashoffset="{offset:.4f}" transform="rotate(-90 {x} {y})"/>')
+        self.text(x, y + 9, "N/A" if score is None else _fmt(score), 82, 27, _CARD_INK, 760, "middle")
 
 
 def _scale_fraction(value, maximum):
@@ -2721,7 +2743,7 @@ def _runs(points):
 def _card_radar(svg, x, y, disk, zh):
     labels = ("顺序", "4K", "延迟", "并发", "持久", "元数据") if zh else ("Seq", "4K", "Lat", "Conc", "Sust", "Meta")
     vals = [_num(disk.get(k)) for k in _RADAR_KEYS]
-    cx, cy, radius = x + 217, y + 202, 110
+    cx, cy, radius = x + 216, y + 228, 120
 
     def point(i, ratio):
         angle = math.pi * (i / 3 - 0.5)
@@ -2732,23 +2754,23 @@ def _card_radar(svg, x, y, disk, zh):
 
     for ratio in (.25, .50, .75, 1):
         svg.parts.append(f'<polygon points="{coords(point(i, ratio) for i in range(6))}" fill="none" stroke="{_CARD_LINE}"/>')
-        svg.text(cx + 6, cy - radius * ratio + 11, f"{ratio:.0%}", 42, 9, "#879ab5")
+        svg.text(cx + 6, cy - radius * ratio + 13, f"{ratio:.0%}", 46, 11, "#879ab5")
     for i, label in enumerate(labels):
         px, py = point(i, 1)
         svg.line(cx, cy, px, py)
-        lx, ly = point(i, 1.28)
+        lx, ly = point(i, 1.30)
         anchor = "middle" if i in (0, 3) else "start" if i < 3 else "end"
-        svg.text(lx, ly + 5, f"{label} {_shown(disk.get(_RADAR_KEYS[i]))}", 86, 12, _CARD_INK, 650, anchor)
+        svg.text(lx, ly + 6, f"{label} {_shown(disk.get(_RADAR_KEYS[i]))}", 104, 15, _CARD_INK, 700, anchor)
     vertices = [point(i, _scale_fraction(value, 100)) if value is not None else None for i, value in enumerate(vals)]
     if all(p is not None for p in vertices):
-        svg.parts.append(f'<polygon points="{coords(vertices)}" fill="#22c55e" fill-opacity=".20" stroke="#45dacc" stroke-width="2"/>')
+        svg.parts.append(f'<polygon points="{coords(vertices)}" fill="#22c55e" fill-opacity=".22" stroke="#45dacc" stroke-width="2.4"/>')
     else:
         for a, b in zip(vertices, vertices[1:] + vertices[:1]):
             if a is not None and b is not None:
-                svg.line(*a, *b, "#45dacc", 2)
+                svg.line(*a, *b, "#45dacc", 2.4)
     for vertex in vertices:
         if vertex is not None:
-            svg.circle(*vertex, 3.5, "#6ee7b7")
+            svg.circle(*vertex, 4.2, "#6ee7b7")
 
 
 def _card_endurance(svg, x, y, sus, plan, zh):
@@ -2762,34 +2784,34 @@ def _card_endurance(svg, x, y, sus, plan, zh):
         ("p99 " + _fmt(seq.get("w_p99_ms"), 1, " ms"), _CARD_AMBER),
     )
     for i, (label, color) in enumerate(badges):
-        svg.pill(x + 19 + i * 150, y + 47, 142, label, color)
+        svg.pill(x + 20 + i * 172, y + 52, 164, label, color, 13.5, 28)
 
     retention = _retention_line(sus, zh)
     if retention:
         color = _CARD_AMBER if _mapping(sus.get("summary")).get("slc_drop_detected") else _CARD_GREEN
-        svg.text(x + 374, y + 100, retention, 310, 11, color, 650)
+        svg.text(x + 382, y + 111, retention, 304, 13.5, color, 700)
 
     points = _rows(sus.get("timeline"))
     series = [[_num(p.get(key)) for p in points] for key in ("w_mb", "w_await")]
     if not any(v is not None for values in series for v in values):
-        svg.text(x + 20, y + 118, "无逐分钟采样" if zh else "No per-minute samples", 580)
+        svg.text(x + 20, y + 135, "无逐分钟采样" if zh else "No per-minute samples", 580, 15)
         return
-    left, top, w, h = x + 61, y + 137, 574, 171
+    left, top, w, h = x + 68, y + 154, 560, 198
     bottom = top + h
     scales = [max(1, max((v for v in values if v is not None), default=0)) for values in series]
     slot = w / len(points)
     phase = [_sequential(pt, plan) for pt in points]
     for i, is_seq in enumerate(phase):
         svg.rect(left + slot * i, top, slot + .1, h, "#152b2c" if is_seq else "#22273e")
-    svg.text(left, top - 10, "wMB/s", 76, 11, _CARD_GREEN)
-    svg.text(left + w, top - 10, "w_await · ms", 110, 11, _CARD_AMBER, anchor="end")
-    svg.pill(x + 20, y + 83, 165, "A · 顺序写入" if zh else "A · Sequential write", _CARD_GREEN)
-    svg.pill(x + 195, y + 83, 165, "B · 随机混合" if zh else "B · Random mix", _CARD_VIOLET)
+    svg.text(left, top - 11, "wMB/s", 84, 13.5, _CARD_GREEN, 680)
+    svg.text(left + w, top - 11, "w_await · ms", 128, 13.5, _CARD_AMBER, 680, anchor="end")
+    svg.pill(x + 20, y + 90, 170, "A · 顺序写入" if zh else "A · Seq write", _CARD_GREEN, 13, 28)
+    svg.pill(x + 198, y + 90, 174, "B · 随机混合" if zh else "B · Rand mix", _CARD_VIOLET, 13, 28)
     for i in range(5):
         gy = bottom - h * i / 4
         svg.line(left, gy, left + w, gy)
-        svg.text(left - 8, gy + 4, _fmt(scales[0] * (i / 4)), 47, 10, anchor="end")
-        svg.text(left + w + 8, gy + 4, _fmt(scales[1] * (i / 4)), 46, 10)
+        svg.text(left - 8, gy + 5, _fmt(scales[0] * (i / 4)), 56, 12.5, anchor="end")
+        svg.text(left + w + 8, gy + 5, _fmt(scales[1] * (i / 4)), 54, 12.5)
 
     for idx, values in enumerate(series):
         color = (_CARD_GREEN, _CARD_AMBER)[idx]
@@ -2797,7 +2819,6 @@ def _card_endurance(svg, x, y, sus, plan, zh):
                 if v is not None else None for i, v in enumerate(values)]
         for run in _runs(plot):
             if idx == 0 and len(run) > 1:
-                # Horizontal tangents at each real sample smooth the area without overshoot.
                 x0, y0 = run[0]
                 path = [f"M{x0:.2f},{y0:.2f}"]
                 for (xa, ya), (xb, yb) in zip(run, run[1:]):
@@ -2805,37 +2826,37 @@ def _card_endurance(svg, x, y, sus, plan, zh):
                     path.append(f"C{mid:.2f},{ya:.2f} {mid:.2f},{yb:.2f} {xb:.2f},{yb:.2f}")
                 curve = " ".join(path)
                 svg.parts.append(f'<path d="{curve} V{bottom} H{x0:.2f} Z" fill="url(#card-area)"/>')
-                svg.parts.append(f'<path d="{curve}" fill="none" stroke="{color}" stroke-width="2"/>')
+                svg.parts.append(f'<path d="{curve}" fill="none" stroke="{color}" stroke-width="2.4"/>')
             elif len(run) == 1:
-                svg.circle(*run[0], 3, color)
+                svg.circle(*run[0], 3.5, color)
             else:
                 coords = " ".join(f"{px:.2f},{py:.2f}" for px, py in run)
-                svg.parts.append(f'<polyline points="{coords}" fill="none" stroke="{color}" stroke-width="2" stroke-dasharray="6 5"/>')
+                svg.parts.append(f'<polyline points="{coords}" fill="none" stroke="{color}" stroke-width="2.4" stroke-dasharray="6 5"/>')
     tick_ids = {round(i * (len(points) - 1) / 6) for i in range(7)}
     for i in sorted(tick_ids):
         minute = _num(points[i].get("min"))
         if minute is not None:
-            svg.text(left + slot * (i + .5), bottom + 20, _fmt(minute, 0) + (" 分" if zh else "m"),
-                     50, 11, anchor="middle")
+            svg.text(left + slot * (i + .5), bottom + 24, _fmt(minute, 0) + (" 分" if zh else "m"),
+                     56, 13.5, anchor="middle")
 
 
 def _card_workloads(svg, x, y, rows, zh):
-    svg.text(x + 38, y, "负载 / 方向" if zh else "WORKLOAD / DIRECTION", 190, 11)
-    svg.text(x + 275, y, "MB/s", 60, 11)
-    svg.text(x + 394, y, "IOPS", 50, 11)
-    svg.text(x + 489, y, "p99 ms", 85, 11)
+    svg.text(x + 38, y, "负载 / 方向" if zh else "WORKLOAD / DIR", 190, 13.5, _CARD_MUTED, 700)
+    svg.text(x + 286, y, "MB/s", 68, 13.5, _CARD_MUTED, 700)
+    svg.text(x + 402, y, "IOPS", 60, 13.5, _CARD_MUTED, 700)
+    svg.text(x + 494, y, "p99 ms", 86, 13.5, _CARD_MUTED, 700)
     maximum = max((bw for _, _, bw, _, _ in rows if bw is not None), default=1)
     for i, (label, direction, bw, iops, tail) in enumerate(rows):
-        cy = y + 27 + i * 25
+        cy = y + 32 + i * 32
         color = _CARD_CYAN if direction == "R" else _CARD_GREEN
         if i % 2 == 0:
-            svg.rect(x + 12, cy - 16, 565, 24, "#172131", 5)
-        svg.text(x + 20, cy, direction, 16, 11, color, 700)
-        svg.text(x + 38, cy, label, 170, 11, _CARD_INK, 650)
-        svg.bar(x + 205, cy - 7, 62, _scale_fraction(bw, maximum), color)
-        svg.text(x + 275, cy, _fmt(bw, 2), 86, 12, _CARD_INK)
-        svg.text(x + 394, cy, _fmt(iops, 0), 85, 12, _CARD_INK)
-        svg.text(x + 489, cy, _fmt(tail, 2), 82, 12, _CARD_AMBER)
+            svg.rect(x + 12, cy - 20, 565, 30, "#172131", 6)
+        svg.text(x + 20, cy, direction, 16, 14, color, 750)
+        svg.text(x + 38, cy, label, 180, 14, _CARD_INK, 680)
+        svg.bar(x + 220, cy - 8, 58, _scale_fraction(bw, maximum), color, 6)
+        svg.text(x + 286, cy, _fmt(bw, 1), 98, 14.5, _CARD_INK, 650)
+        svg.text(x + 402, cy, _fmt(iops, 0), 84, 14.5, _CARD_INK, 620)
+        svg.text(x + 494, cy, _fmt(tail, 2), 82, 14.5, _CARD_AMBER, 650)
 
 
 def _preview_workloads(data):
@@ -2861,43 +2882,44 @@ def _card_connectivity(svg, x, y, hubs, downloads, ipq, zh):
     if hubs:
         maximum = max(1, max((_num(h.get("max")) or 0 for h in hubs), default=0))
         for i, hub in enumerate(hubs):
-            cy = y + i * 23
+            cy = y + i * 30
             label = _shown(hub.get("hub"))
             color = _REGION_COLORS.get(_hub_region(label), _CARD_MUTED)
-            svg.circle(x + 20, cy - 4, 3, color)
-            svg.text(x + 30, cy, label, 141, 11, _CARD_INK, 620)
+            svg.circle(x + 20, cy - 5, 3.8, color)
+            svg.text(x + 32, cy, label, 160, 14, _CARD_INK, 650)
             a, mid, b = (_num(hub.get(key)) for key in ("min", "avg", "max"))
-            start, length = x + 173, 139
-            svg.line(start, cy - 4, start + length, cy - 4, "#293951", 3)
+            start, length = x + 195, 130
+            svg.line(start, cy - 5, start + length, cy - 5, "#293951", 3.5)
             if mid is not None and mid >= 0:
                 if a is not None and b is not None and a >= 0 and b >= 0:
-                    svg.line(start + length * _scale_fraction(a, maximum), cy - 4,
-                             start + length * _scale_fraction(b, maximum), cy - 4, color, 4)
-                svg.circle(start + length * _scale_fraction(mid, maximum), cy - 4, 4, color)
+                    svg.line(start + length * _scale_fraction(a, maximum), cy - 5,
+                             start + length * _scale_fraction(b, maximum), cy - 5, color, 4.5)
+                svg.circle(start + length * _scale_fraction(mid, maximum), cy - 5, 4.5, color)
                 value = " / ".join(_fmt(v) for v in (a, mid, b))
             else:
                 value = ("超时" if zh else "Timeout") if mid is not None else "—"
-            svg.text(x + 325, cy, value, 170, 11)
-        y += len(hubs) * 23 + 10
+            svg.text(x + 336, cy, value, 195, 14, _CARD_INK)
+        y += len(hubs) * 30 + 14
     if downloads:
-        svg.text(x + 20, y, "大文件下行" if zh else "BULK DOWNLOAD", 145, 11)
+        svg.text(x + 20, y, "大文件下行" if zh else "BULK DOWNLOAD", 180, 13.5, _CARD_MUTED, 700)
         for i, dl in enumerate(downloads):
-            svg.pill(x + 20 + i * 250, y + 8, 238,
-                     f"{_shown(dl.get('name'))} · {_fmt(dl.get('mbs'), 2, ' MB/s')}")
-        y += 59
+            dl_name = str(dl.get("name") or "").replace("Cloudflare ", "CF ").replace("CacheFly 100MB", "CacheFly")
+            svg.pill(x + 20 + i * 256, y + 10, 246,
+                     f"{dl_name} · {_fmt(dl.get('mbs'), 1, ' MB/s')}", _CARD_CYAN, 13, 30)
+        y += 66
     probes = {str(p.get("service")): p for p in _rows(ipq.get("probes"))}
     if probes:
-        svg.text(x + 20, y, "平台可达性" if zh else "PLATFORM REACHABILITY", 250, 11)
+        svg.text(x + 20, y, "平台可达性" if zh else "PLATFORM REACHABILITY", 260, 13.5, _CARD_MUTED, 700)
         colors = {"pass": "#6ee7a1", "restricted": _CARD_AMBER, "denied": "#fb7185", "unknown": _CARD_MUTED}
         for i, (service, _) in enumerate(UNLOCK_PROBES):
             state, label = _platform_display(probes.get(service, {"service": service}))
-            svg.pill(x + 18 + (i % 2) * 256, y + 10 + (i // 2) * 29, 245, label, colors[state], 11)
+            svg.pill(x + 18 + (i % 2) * 258, y + 12 + (i // 2) * 36, 248, label, colors[state], 13.5, 30)
     if not hubs and not downloads and not probes:
-        svg.text(x + 20, y, "未测 / 未包含" if zh else "Skipped / Not Included", 500)
+        svg.text(x + 20, y, "未测 / 未包含" if zh else "Skipped / Not Included", 500, 15)
 
 
 def render_visual_card_svg(data, lang=None, site_url=None):
-    """Render a standalone 1200-pixel telemetry infographic from available report fields."""
+    """Render a standalone 1200-pixel telemetry infographic with large, readable typography."""
     lang = _report_lang(data, lang)
     zh = lang == "zh"
     L = I18N[lang]
@@ -2909,20 +2931,24 @@ def render_visual_card_svg(data, lang=None, site_url=None):
     downloads = _rows(net.get("downloads"))[:2]
     rows = _preview_workloads(data)
     has_radar = any(_num(disk.get(k)) is not None for k in _RADAR_KEYS)
-    analytics_h = 360 if has_radar or _rows(sus.get("timeline")) else 142 if sus else 108
-    perf_h = max(111, 92 + 25 * len(rows),
-                 90 + 23 * len(hubs) + (10 if hubs else 0) + (59 if downloads else 0)
-                 + (143 if _rows(ipq.get("probes")) else 0))
+    hero_h = 196
+    kpi_y = 24 + hero_h + 16
+    kpi_h = 216
     storage, environment, devices = _storage_summary(t, plan, zh)
     if not (t.get("multi_disk_detected") or t.get("hybrid_detected")):
         devices = ""
-    storage_h = 78 if devices else 55 if storage or environment else 0
-    analytics_y = 409 + (storage_h + 16 if storage_h else 0)
+    storage_y = kpi_y + kpi_h + 16
+    storage_h = 92 if devices else 64 if storage or environment else 0
+    analytics_y = storage_y + (storage_h + 16 if storage_h else 0)
+    analytics_h = 414 if has_radar or _rows(sus.get("timeline")) else 160 if sus else 120
     perf_y = analytics_y + analytics_h + 16
+    perf_h = max(130, 108 + 32 * len(rows),
+                 100 + 30 * len(hubs) + (14 if hubs else 0) + (66 if downloads else 0)
+                 + (196 if _rows(ipq.get("probes")) else 0))
     meta_y = perf_y + perf_h + 16
-    meta_h = (105 if meta and life else 83) if meta or life else 0
+    meta_h = (126 if meta and life else 96) if meta or life else 0
     foot_y = meta_y + meta_h + (16 if meta_h else 0)
-    height = foot_y + (82 if data.get("report_url") else 56)
+    height = foot_y + (94 if data.get("report_url") else 66)
     svg = _VisualSVG()
     svg.parts.extend([
         f'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="{height}" viewBox="0 0 1200 {height}" role="img" aria-labelledby="card-title">',
@@ -2935,83 +2961,85 @@ def render_visual_card_svg(data, lang=None, site_url=None):
     ])
     svg.rect(0, 0, 1200, height, "#0b0f17", 22)
     svg.rect(1, 1, 1198, height - 2, "none", 21, "#232d42")
-    svg.rect(24, 24, 1152, 166, "url(#card-hero)", 17, "#2a3c51")
-    svg.rect(25, 25, 1150, 164, "url(#card-grid)", 16)
-    svg.rect(44, 46, 32, 5, "url(#card-accent)", 2.5)
+    svg.rect(24, 24, 1152, hero_h, "url(#card-hero)", 17, "#2a3c51")
+    svg.rect(25, 25, 1150, hero_h - 2, "url(#card-grid)", 16)
+    svg.rect(44, 48, 34, 5, "url(#card-accent)", 2.5)
     identity = ("客观存储遥测" if zh else "OBJECTIVE STORAGE TELEMETRY")
     if data.get("sample_preview") is True:
         identity += " · " + ("示例数据" if zh else "SAMPLE DATA")
-    svg.text(86, 53, identity, 460, 12, "#92e7da", 750)
-    svg.text(42, 113, "DiskQuality", 505, 59, _CARD_INK, 790)
-    svg.pill(44, 135, 164, data.get("version") or VERSION, _CARD_GREEN)
-    svg.pill(216, 135, 117, t.get("masked_ip"))
-    platform = " / ".join(str(t[k]) for k in ("profile", "virt", "arch") if t.get(k))
-    svg.pill(341, 135, 206, platform or "—", _CARD_VIOLET)
-    svg.line(570, 46, 570, 167, "#33475c")
-    svg.text(595, 54, "CPU", 55, 11, "#92e7da", 700)
-    svg.text(651, 54, t.get("cpu_model"), 391, 13, _CARD_INK, 650)
+    svg.text(88, 56, identity, 460, 14.5, "#92e7da", 750)
+    svg.text(42, 120, "DiskQuality", 505, 62, _CARD_INK, 790)
+    svg.pill(44, 142, 184, data.get("version") or VERSION, _CARD_GREEN, 12.5, 28)
+    svg.pill(234, 142, 120, t.get("masked_ip"), _CARD_CYAN, 12.5, 28)
+    plat_parts = [str(t[k]).replace(" (VDS)", "") for k in ("profile", "virt", "arch") if t.get(k)]
+    platform = " / ".join(dict.fromkeys(plat_parts))
+    svg.pill(360, 142, 196, platform or "—", _CARD_VIOLET, 12.5, 28)
+    svg.line(570, 44, 570, 200, "#33475c")
+    svg.text(592, 58, "CPU", 56, 13.5, "#92e7da", 740)
+    svg.text(652, 58, t.get("cpu_model"), 394, 16, _CARD_INK, 680)
     cores = _shown(t.get("cpu_cores"))
     core_unit = "核" if zh else "core" if _num(cores) == 1 else "cores"
-    svg.text(1154, 54, f"{cores} {core_unit}", 105, 12, anchor="end")
-    svg.text(595, 80, "磁盘" if zh else "DISK", 56, 11, "#92e7da", 700)
-    svg.text(651, 80, t.get("disk_model"), 500, 13, _CARD_INK, 650)
+    svg.text(1154, 58, f"{cores} {core_unit}", 104, 14.5, _CARD_CYAN, 680, anchor="end")
+    svg.text(592, 88, "磁盘" if zh else "DISK", 56, 13.5, "#92e7da", 740)
+    svg.text(652, 88, t.get("disk_model"), 500, 15.5, _CARD_INK, 680)
     total, used, avail = (_num(plan.get(f"disk_{key}_gb")) for key in ("total", "used", "avail"))
     cap_labels = ("已用", "可用", "总容量") if zh else ("Used", "Avail", "Total")
     for i, (label, value) in enumerate(zip(cap_labels, (used, avail, total))):
-        svg.text(595 + i * 185, 112, f"{label} {_fmt(value, 1, ' GB')}", 178, 12, _CARD_INK)
+        svg.text(592 + i * 188, 124, f"{label} {_fmt(value, 1, ' GB')}", 182, 14.5, _CARD_INK, 620)
     fractions = [_scale_fraction(v, total or 0) for v in (used, avail)]
-    svg.bar(595, 122, 558, 0, _CARD_CYAN, 7)
+    svg.bar(592, 135, 560, 0, _CARD_CYAN, 8)
     if fractions[0]:
-        svg.rect(595, 122, 558 * fractions[0], 7, _CARD_GREEN, 3.5)
+        svg.rect(592, 135, 560 * fractions[0], 8, _CARD_GREEN, 4)
     free_fraction = min(fractions[1], 1 - fractions[0])
     if free_fraction > 0:
-        svg.rect(595 + 558 * fractions[0], 122, 558 * free_fraction, 7, _CARD_CYAN, 3.5)
-    svg.text(595, 159, data.get("report_time"), 550, 12)
+        svg.rect(592 + 560 * fractions[0], 135, 560 * free_fraction, 8, _CARD_CYAN, 4)
+    svg.text(592, 174, data.get("report_time"), 560, 14)
     runtime = _runtime_line(data, zh)
     if runtime:
-        svg.text(595, 177, runtime, 550, 11, _CARD_CYAN)
+        svg.text(592, 200, runtime, 560, 14, _CARD_CYAN, 650)
     phase_summary = _phase_summary_line(data, zh)
     if phase_summary:
-        svg.text(44, 177, phase_summary, 505, 11)
+        svg.text(44, 200, phase_summary, 510, 13.5)
 
     labels = ("硬盘综合评分", "超售指数 ↓", "CPU Geekbench", "IP 综合风控 ↓") if zh else (
-        "Disk Composite Score", "Overselling Index ↓", "CPU Geekbench", "IP Composite Risk ↓")
+        "Disk Quality Score", "Overselling Index ↓", "CPU Geekbench", "IP Composite Risk ↓")
     for i, label in enumerate(labels):
         x = 24 + i * 292
-        svg.panel(x, 206, 276, 187)
+        svg.panel(x, kpi_y, 276, kpi_h)
         color = (_CARD_GREEN, _CARD_AMBER, _CARD_VIOLET, _CARD_CYAN)[i]
-        svg.rect(x + 18, 226, 3, 14, color, 1.5)
-        svg.text(x + 29, 238, label, 232, 15, _CARD_INK, 740)
+        svg.rect(x + 18, kpi_y + 20, 4, 18, color, 2)
+        svg.text(x + 30, kpi_y + 35, label, 234, 18, _CARD_INK, 760)
+    ring_y = kpi_y + 124
     ds = _num(disk.get("score"))
-    svg.ring(94, 312, ds, _CARD_GREEN)
-    svg.text(151, 311, "/ 100", 90, 17)
+    svg.ring(94, ring_y, ds, _CARD_GREEN)
+    svg.text(154, ring_y - 4, "/ 100", 110, 20, _CARD_MUTED, 650)
     if ds is not None and disk.get("grade"):
-        svg.pill(151, 326, 86, f"{'等级' if zh else 'Grade'} {disk['grade']}", _CARD_GREEN)
+        svg.pill(152, ring_y + 12, 108, f"{'等级' if zh else 'Grade'} {disk['grade']}", _CARD_GREEN, 14, 30)
     score = _num(over.get("score"))
     tier = _shown(over.get("tier"))
     short_tiers = {"t0": "Near-Dedicated", "t1": "Light Sharing",
                    "t2": "Moderate Oversell", "t3": "Heavy Oversell"}
     tier_label = L.get(f"os_{tier}", tier) if zh else short_tiers.get(tier, tier)
     over_color = _CARD_ROSE if score is not None and score > 60 else _CARD_AMBER if score is not None and score > 35 else _CARD_GREEN
-    svg.ring(386, 312, score, over_color)
-    svg.text(444, 300, tier_label if score is not None else "/ 100", 132, 12, _CARD_INK, 670)
+    svg.ring(386, ring_y, score, over_color)
+    svg.text(446, ring_y - 6, tier_label if score is not None else "/ 100", 136, 15, _CARD_INK, 700)
     if over.get("media"):
-        svg.pill(442, 316, 130, f"{'基准' if zh else 'Ref'} · {_shown(over['media'])}", over_color)
+        svg.pill(444, ring_y + 10, 134, f"{'基准' if zh else 'Ref'} · {_shown(over['media'])}", over_color, 13.5, 28)
     gb_scores = [_num(gb.get(k)) for k in ("single_core", "multi_core")]
     skipped = "未测 / 未包含" if zh else "Skipped / Not Included"
     if any(value is not None for value in gb_scores):
-        svg.pill(626, 251, 230, gb.get("version") or "Geekbench", _CARD_VIOLET)
+        svg.pill(626, kpi_y + 54, 236, gb.get("version") or "Geekbench", _CARD_VIOLET, 13.5, 28)
         for i, (label, value, color) in enumerate(zip((L["gb_sc"], L["gb_mc"]), gb_scores, (_CARD_CYAN, _CARD_VIOLET))):
-            y = 300 + i * 40
-            svg.text(628, y, label, 135, 12, _CARD_INK, 700)
-            svg.text(865, y, _fmt(value, 0), 95, 15, _CARD_INK, 720, "end")
-            svg.bar(628, y + 7, 237, _scale_fraction(value, max(1, *(v or 0 for v in gb_scores))), color)
+            y = kpi_y + 118 + i * 48
+            svg.text(628, y, label, 135, 15, _CARD_INK, 700)
+            svg.text(864, y, _fmt(value, 0), 100, 18, _CARD_INK, 750, "end")
+            svg.bar(628, y + 9, 236, _scale_fraction(value, max(1, *(v or 0 for v in gb_scores))), color, 6)
     else:
-        svg.text(628, 299, gb.get("note") or skipped, 236, 11)
+        svg.text(628, ring_y + 4, gb.get("note") or skipped, 236, 14)
     risk = _num(ipq.get("composite_risk"))
     risk_color = _CARD_ROSE if risk is not None and risk > 55 else _CARD_AMBER if risk is not None and risk > 25 else _CARD_GREEN
     if ipq:
-        svg.ring(971, 312, risk, risk_color)
+        svg.ring(970, ring_y, risk, risk_color)
         ip_meta = _mapping(ipq.get("meta"))
         native = str(ip_meta.get("native_type") or "")
         for label, local in (("机房/Datacenter", "机房" if zh else "DC"),
@@ -3022,92 +3050,94 @@ def render_visual_card_svg(data, lang=None, site_url=None):
         hosting = str(ip_meta.get("hosting") or "")
         if hosting.lower() in ("datacenter", "hosting"):
             hosting = "机房" if zh else "DC"
-        identity = " · ".join(str(ipq[k]) for k in ("ip_family", "type_consensus") if ipq.get(k))
+        type_short = {"datacenter": "机房" if zh else "DC", "residential": "住宅" if zh else "Res",
+                      "mixed": "混合" if zh else "Mixed"}.get(str(ipq.get("type_consensus") or ""), "")
+        identity = " · ".join(part for part in (ipq.get("ip_family"), type_short) if part)
         if not identity:
             identity = " · ".join(part for part in (native, hosting if hosting not in native else "") if part)
         if identity:
-            svg.pill(1025, 256, 137, identity, _CARD_VIOLET, 10)
+            svg.pill(1024, kpi_y + 52, 138, identity, _CARD_VIOLET, 12.5, 26)
         tier = ipq.get("composite_tier")
-        svg.text(1028, 297, L.get(f"risk_{tier}", tier), 136, 11)
+        svg.text(1028, kpi_y + 98, L.get(f"risk_{tier}", tier), 134, 14, _CARD_INK, 680)
         port = ipq.get("port25_open")
         port_label = L["p25_ok"] if port is True else ("未开放" if zh else "Blocked") if port is False else "—"
-        svg.pill(1025, 306, 137, f"Port 25 · {port_label}",
-                 _CARD_ROSE if port is False else _CARD_GREEN if port is True else _CARD_MUTED, 10)
+        svg.pill(1024, kpi_y + 108, 138, f"P25 · {port_label}",
+                 _CARD_ROSE if port is False else _CARD_GREEN if port is True else _CARD_MUTED, 12.5, 26)
         hits = ipq.get("dnsbl_hits")
         checked = ipq.get("dnsbl_checked")
         total_zones = ipq.get("dnsbl_total", 3)
         hit_count = checked if isinstance(checked, int) else total_zones
         dns = f"{len(hits)}/{hit_count}" if isinstance(hits, list) and hit_count else "—"
-        svg.pill(1025, 336, 137, f"DNSBL · {dns}", _CARD_ROSE if hits else _CARD_MUTED)
-        if isinstance(checked, int):
-            coverage = f"{checked}/{total_zones} " + ("已查" if zh else "checked")
-            svg.text(1028, 373, coverage, 134, 10)
+        svg.pill(1024, kpi_y + 140, 138, f"DNSBL · {dns}", _CARD_ROSE if hits else _CARD_MUTED, 12.5, 26)
         if ipq.get("dnsbl_skipped"):
             note = ", ".join(map(str, ipq["dnsbl_skipped"]))
-            svg.text(920, 387, ("跳过 " if zh else "Skipped ") + note, 240, 10, _CARD_AMBER)
+            svg.text(918, kpi_y + 196, ("跳过 " if zh else "Skip ") + note, 244, 12, _CARD_AMBER)
+        elif isinstance(checked, int):
+            coverage = f"{checked}/{total_zones} " + ("已查" if zh else "checked")
+            svg.text(1028, kpi_y + 190, coverage, 134, 12.5)
     else:
-        svg.text(920, 299, skipped, 236)
+        svg.text(920, ring_y + 4, skipped, 236, 14)
 
     if storage_h:
-        svg.panel(24, 409, 1152, storage_h)
-        svg.text(44, 442, "存储布局" if zh else "Storage layout", 128, 13, _CARD_INK, 700)
-        svg.text(175, 442, storage, 580, 13, _CARD_VIOLET if t.get("hybrid_detected") else _CARD_CYAN, 650)
+        svg.panel(24, storage_y, 1152, storage_h)
+        svg.text(44, storage_y + 38, "存储布局" if zh else "Storage", 130, 15.5, _CARD_INK, 740)
+        svg.text(178, storage_y + 38, storage, 570, 15.5, _CARD_VIOLET if t.get("hybrid_detected") else _CARD_CYAN, 680)
         if environment:
-            svg.text(1153, 442, environment, 390, 13, _CARD_AMBER if plan.get("buffered_mode") else _CARD_MUTED, anchor="end")
+            svg.text(1154, storage_y + 38, environment, 396, 15, _CARD_AMBER if plan.get("buffered_mode") else _CARD_MUTED, 620, anchor="end")
         if devices:
-            svg.text(175, 466, devices, 970, 11)
+            svg.text(178, storage_y + 68, devices, 972, 13.5)
 
     svg.panel(24, analytics_y, 432, analytics_h)
-    svg.text(44, analytics_y + 32, "六维硬盘雷达" if zh else "6-Axis Disk Radar", 382, 17, _CARD_INK, 750)
+    svg.text(44, analytics_y + 36, "六维硬盘雷达" if zh else "6-Axis Disk Radar", 382, 20, _CARD_INK, 760)
     if has_radar:
         _card_radar(svg, 24, analytics_y, disk, zh)
     else:
-        svg.text(44, analytics_y + 71, skipped, 382)
+        svg.text(44, analytics_y + 80, skipped, 382, 15)
     svg.panel(472, analytics_y, 704, analytics_h)
-    svg.text(492, analytics_y + 32, "50% 容量持久曲线" if zh else "50% Capacity Endurance", 656, 17, _CARD_INK, 750)
+    svg.text(492, analytics_y + 36, "50% 容量持久曲线" if zh else "50% Capacity Endurance", 656, 20, _CARD_INK, 760)
     if sus:
         _card_endurance(svg, 472, analytics_y, sus, plan, zh)
     else:
-        svg.text(492, analytics_y + 71, skipped, 656)
+        svg.text(492, analytics_y + 80, skipped, 656, 15)
 
     svg.panel(24, perf_y, 589, perf_h)
-    svg.text(44, perf_y + 30, "FIO 矩阵与 PT / 备份" if zh else "FIO Matrix & PT / Backup", 544, 17, _CARD_INK, 750)
+    svg.text(44, perf_y + 36, "FIO 矩阵与 PT / 备份" if zh else "FIO Matrix & PT / Backup", 544, 20, _CARD_INK, 760)
     if rows:
-        _card_workloads(svg, 24, perf_y + 56, rows, zh)
+        _card_workloads(svg, 24, perf_y + 66, rows, zh)
     else:
-        svg.text(44, perf_y + 67, skipped, 544)
+        svg.text(44, perf_y + 78, skipped, 544, 15)
     svg.panel(629, perf_y, 547, perf_h)
-    svg.text(649, perf_y + 30, "全球延迟与平台可达性" if zh else "Global RTT & Platform Access", 504, 17, _CARD_INK, 750)
+    svg.text(649, perf_y + 36, "全球延迟与平台可达性" if zh else "Global RTT & Platform Access", 504, 20, _CARD_INK, 760)
     if hubs:
-        svg.text(649, perf_y + 49, "TCP RTT · ms", 100, 10)
+        svg.text(649, perf_y + 60, "TCP RTT · ms", 110, 12.5, _CARD_MUTED, 680)
         for i, (key, color) in enumerate(_REGION_COLORS.items()):
-            svg.text(760 + 49 * i, perf_y + 49, L[key], 44, 10, color, 650)
-        svg.text(1131, perf_y + 49, "min / avg / max", 105, 10, anchor="end")
-    _card_connectivity(svg, 629, perf_y + 70, hubs, downloads, ipq, zh)
+            svg.text(772 + 54 * i, perf_y + 60, L[key], 48, 12.5, color, 700)
+        svg.text(1152, perf_y + 60, "min / avg / max", 128, 12.5, _CARD_MUTED, 650, anchor="end")
+    _card_connectivity(svg, 629, perf_y + 86, hubs, downloads, ipq, zh)
 
     if meta_h:
         svg.panel(24, meta_y, 1152, meta_h)
-        svg.text(44, meta_y + 27, "元数据与介质寿命" if zh else "Metadata & Media Lifetime", 1107, 16, _CARD_INK, 750)
+        svg.text(44, meta_y + 34, "元数据与介质寿命" if zh else "Metadata & Media Lifetime", 1107, 19, _CARD_INK, 760)
         if meta:
             metrics = ("创建", "Stat", "读取", "删除") if zh else ("Create", "Stat", "Read", "Unlink")
             for i, (label, key) in enumerate(zip(metrics, ("create_fps", "stat_fps", "read_fps", "delete_fps"))):
-                svg.pill(44 + i * 279, meta_y + 37, 266, f"{label} · {_fmt(meta.get(key), 0, ' f/s')}", _CARD_GREEN)
+                svg.pill(44 + i * 279, meta_y + 46, 268, f"{label} · {_fmt(meta.get(key), 0, ' f/s')}", _CARD_GREEN, 14, 30)
         if life:
-            ly = meta_y + (83 if meta else 56)
+            ly = meta_y + (104 if meta else 68)
             hours = life.get("smart_power_on_hours")
             smart = f"SMART · {_shown(life.get('smart_raw_status'))}"
             if hours is not None:
                 smart += f" · {_shown(hours)} h"
             ext = L["ext4_val"].format(cr=_shown(life.get("fs_created")), mc=_shown(life.get("mount_count")),
                                        lw=_shown(life.get("lifetime_writes")))
-            svg.text(44, ly, smart, 386, 12)
-            svg.text(438, ly, f"Ext4 · {ext}", 713, 12)
+            svg.text(44, ly, smart, 400, 14.5, _CARD_INK)
+            svg.text(452, ly, f"Ext4 · {ext}", 700, 14.5, _CARD_MUTED)
     svg.line(25, foot_y, 1175, foot_y)
-    svg.text(32, foot_y + 29, "github.com/arimrs/DiskQuality", 330, 13, _CARD_CYAN, 680)
+    svg.text(32, foot_y + 34, "github.com/arimrs/DiskQuality", 360, 15.5, _CARD_CYAN, 700)
     s_url = site_url or data.get("site_url") or DEFAULT_SITE_URL
-    svg.text(1168, foot_y + 29, f"bash <(curl -sL {s_url})", 730, 13, _CARD_INK, 620, "end")
+    svg.text(1168, foot_y + 34, f"bash <(curl -sL {s_url})", 740, 15.5, _CARD_INK, 650, "end")
     if data.get("report_url"):
-        svg.text(32, foot_y + 55, data["report_url"], 1135, 12)
+        svg.text(32, foot_y + 66, data["report_url"], 1135, 14.5, _CARD_MUTED)
     svg.parts.append("</g></svg>")
     return "\n".join(svg.parts)
 
