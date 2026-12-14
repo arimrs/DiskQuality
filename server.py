@@ -16,6 +16,8 @@ import html
 import shlex
 import signal
 import secrets
+import string
+import tempfile
 import threading
 import importlib
 from importlib.util import spec_from_file_location
@@ -25,20 +27,22 @@ from queue import SimpleQueue
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import ModuleType
 from typing import NamedTuple
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DQ_DATA_DIR", os.path.join(APP_DIR, "data"))
+IP_DATA_DIR = os.path.join(DATA_DIR, "ip")
 STATS_FILE = os.environ.get("DQ_STATS_FILE", os.path.join(APP_DIR, "run_stats.json"))
 SITE_URL = os.environ.get("DQ_SITE_URL", "https://test.sakurado.top")
 HOST = os.environ.get("DQ_HOST", "0.0.0.0")
 PORT = int(os.environ.get("DQ_PORT", "8765"))
 TTL_SECONDS = int(os.environ.get("DQ_TTL_SECONDS", "0"))
 MAX_REPORTS = int(os.environ.get("DQ_MAX_REPORTS", "0"))
+MAX_IP_BYTES = 512 * 1024
 MAX_BODY_BYTES = 256 * 1024
 TAIPEI_TZ = timezone(timedelta(hours=8))
 
-os.makedirs(DATA_DIR, exist_ok=True)
+os.makedirs(IP_DATA_DIR, exist_ok=True)
 sys.path.insert(0, APP_DIR)
 
 _RATE_LOCK = threading.Lock()
@@ -49,7 +53,7 @@ _RELOAD_LOCK = threading.Lock()
 _RELOAD_INTERVAL = 1.5
 _LAST_RELOAD_CHECK = float("-inf")
 _RUNTIME_FILES = tuple(Path(APP_DIR) / name for name in (
-    "disk_bench_core.py", "run.sh", "web/telemetry.css", "web/telemetry.js",
+    "disk_bench_core.py", "run.sh", "web/telemetry.css", "web/telemetry.js", "ipquality_svg.py",
 ))
 _CORE_MODULE = "_diskquality_runtime_core"
 _FAILED_MTIMES = None
@@ -57,6 +61,7 @@ _FAILED_MTIMES = None
 
 class _Runtime(NamedTuple):
     core: ModuleType
+    ipquality_svg: ModuleType
     core_py: bytes
     run_sh: bytes
     css: str
@@ -111,6 +116,22 @@ def _reload_core(source):
         sys.meta_path.remove(loader)
 
 
+def _reload_ip_renderer(source):
+    # Stage a fresh module so a failed reload leaves in-flight requests intact.
+    module = ModuleType("ipquality_svg")
+    module.__file__ = str(_RUNTIME_FILES[-1])
+    exec(compile(source, module.__file__, "exec"), module.__dict__)
+    _render_ip(module, "IPQuality")
+    return module
+
+
+def _render_ip(renderer, report):
+    svg = renderer.render(report)
+    if not svg.startswith("<svg "):
+        raise ValueError("Invalid SVG")
+    return svg
+
+
 def reload_runtime(force=False):
     """Return a consistent runtime, keeping the last good generation on failure."""
     global _RUNTIME, _LAST_RELOAD_CHECK, _FAILED_MTIMES
@@ -128,15 +149,16 @@ def reload_runtime(force=False):
             mtimes = tuple(path.stat().st_mtime_ns for path in _RUNTIME_FILES)
             if not force and _RUNTIME and mtimes in (_RUNTIME.mtimes, _FAILED_MTIMES):
                 return _RUNTIME
-            source, launcher, css, js = (path.read_bytes() for path in _RUNTIME_FILES)
+            source, launcher, css, js, ip_source = (path.read_bytes() for path in _RUNTIME_FILES)
             if mtimes != tuple(path.stat().st_mtime_ns for path in _RUNTIME_FILES):
                 raise OSError("Runtime files changed while being read")
             site = SITE_URL.encode("utf-8")
             launcher = re.sub(rb"https://(?:your-domain\.example|test\.sakurado\.top)", lambda _: site, launcher)
             css, js = css.decode("utf-8"), js.decode("utf-8")
             same_core = _RUNTIME and mtimes[0] == _RUNTIME.mtimes[0] and source == _RUNTIME.core_py
+            renderer = _reload_ip_renderer(ip_source)
             core = _RUNTIME.core if same_core else _reload_core(source)
-            _RUNTIME = _Runtime(core, source, launcher, css, js, mtimes, datetime.now(timezone.utc).isoformat())
+            _RUNTIME = _Runtime(core, renderer, source, launcher, css, js, mtimes, datetime.now(timezone.utc).isoformat())
             _FAILED_MTIMES = None
         except (Exception, SystemExit) as exc:
             print(f"DiskQuality runtime reload failed: {exc}", file=sys.stderr, flush=True)
@@ -589,6 +611,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/": return self._send(200, render_home_html(runtime), "text/html; charset=utf-8", cache="no-store")
 
         priv_hdrs = {"X-Robots-Tag": "noindex, nofollow, noarchive"}
+        ip_match = re.fullmatch(r"/ip/([A-Za-z0-9_-]{6,32})(\.svg)?", path)
+        if ip_match:
+            rid, suffix = ip_match.groups()
+            if not suffix:
+                return self._send(302, "", extra_headers={"Location": f"/ip/{rid}.svg"})
+            try:
+                report = (Path(IP_DATA_DIR) / f"{rid}.ansi").read_bytes().decode("utf-8")
+                svg = _render_ip(runtime.ipquality_svg, report)
+            except FileNotFoundError:
+                return self._send(404, "Not Found", "text/plain")
+            except (OSError, ValueError):
+                return self._send(500, "Cannot render report", "text/plain")
+            return self._send(200, svg, "image/svg+xml; charset=utf-8",
+                              cache="public, max-age=300", extra_headers=priv_hdrs)
+
         m_psvg = re.match(r"^/r/([A-Za-z0-9_-]+)/(card|full|overview|disk|endurance|netip|meta)\.svg$", path)
         if m_psvg:
             rid, sec_key = m_psvg.group(1), m_psvg.group(2)
@@ -618,9 +655,47 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, render_report_html(rid, d, rem, runtime), cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
         return self._send(404, "Not Found", "text/plain")
 
+    def _upload_ip(self, runtime, query):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._send(400, "Invalid content length", "text/plain")
+        if length <= 0 or length > MAX_IP_BYTES:
+            return self._send(413 if length > MAX_IP_BYTES else 400, "Invalid size", "text/plain")
+        raw = self.rfile.read(length)
+        if len(raw) != length or not raw.strip():
+            return self._send(400, "Empty or incomplete report", "text/plain")
+        try:
+            _render_ip(runtime.ipquality_svg, raw.decode("utf-8"))
+        except ValueError:
+            return self._send(400, "Invalid ANSI report", "text/plain")
+
+        # Publish only complete files and never overwrite a colliding ID.
+        try:
+            with tempfile.NamedTemporaryFile(dir=IP_DATA_DIR) as tmp:
+                tmp.write(raw)
+                tmp.flush()
+                while True:
+                    rid = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
+                    try:
+                        os.link(tmp.name, os.path.join(IP_DATA_DIR, f"{rid}.ansi"))
+                        break
+                    except FileExistsError:
+                        continue
+        except OSError:
+            return self._send(500, "Cannot store report", "text/plain")
+
+        url = f"{SITE_URL}/ip/{rid}.svg"
+        if "text" in parse_qs(query).get("format", []) or "text/plain" in self.headers.get("Accept", "").lower():
+            return self._send(200, url + "\n", "text/plain; charset=utf-8")
+        return self._send(200, json.dumps({"ok": True, "id": rid, "url": url}), "application/json")
+
     def do_POST(self):
-        reload_runtime()
-        if self.path.split("?", 1)[0] == "/api/v1/record":
+        runtime = reload_runtime()
+        path, _, query = self.path.partition("?")
+        if path == "/api/ip/upload":
+            return self._upload_ip(runtime, query)
+        if path in ("/api/v1/record", "/api/upload"):
             ip = (self.headers.get("X-Real-IP") or self.client_address[0] or "unknown").split(",")[0].strip()
             now = time.time()
             with _RATE_LOCK:
