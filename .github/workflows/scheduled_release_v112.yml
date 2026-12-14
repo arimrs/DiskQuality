@@ -1,0 +1,48 @@
+name: Scheduled Release v1.1.2 (2026-12-15 03:00 CET)
+
+on:
+  schedule:
+    # 2026-12-15 03:00 CET (Netherlands time) = 2026-12-15 02:00 UTC
+    - cron: '0 2 15 12 *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-v112:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+
+      - name: Check if v1.1.2 already exists
+        id: check_tag
+        run: |
+          if git rev-parse -q --verify "refs/tags/v1.1.2" >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge release/v1.1.2 into main and publish GitHub Release v1.1.2
+        if: steps.check_tag.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin release/v1.1.2:refs/remotes/origin/release/v1.1.2
+          git merge --no-edit origin/release/v1.1.2
+          python3 -m py_compile disk_bench_core.py server.py ipquality_svg.py
+          bash -n run.sh
+          git push origin main
+          git tag -a v1.1.2 -m "DiskQuality v1.1.2"
+          git push origin v1.1.2
+          gh release create v1.1.2 \
+            --title "DiskQuality v1.1.2 (14-Platform IP Unlock + Security Hardening)" \
+            --notes $'### DiskQuality v1.1.2\n- **14-Platform Multinational IP Unlock**: Merged maintained IPQuality fork probes (`TikTok`, `Disney+`, `Netflix`, `YouTube`, `AmazonPV`, `Reddit`, `ChatGPT`, `Spotify`, `Quora`, `Claude`, `Gemini`, `Max`, `DAZN`, `Twitch`) with parallel execution.\n- **x/14 Unlock Scoring**: Full unlock = `1.0`, restricted = `0.5`, blocked/failed = `0.0`, rounded half-up to 1 decimal place (backward-compatible with legacy 10-platform reports).\n- **Security & Data-Leakage Hardening**: Strict upload allowlist/masking for IPv4/IPv6, rolling per-IP rate limiting across JSON & ANSI routes, atomic no-symlink storage, payload size/depth caps, CSP & security headers, and opt-in HTTP ip-api.\n- **Scheduled Bot Release**: Published automatically at 2026-12-15 03:00 CET.'
+          git push origin --delete release/v1.1.2 || true
