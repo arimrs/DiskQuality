@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DiskQuality v1.1.0 — Bilingual Objective VPS Disk, Concurrency, Global Network & IP Quality Suite
+DiskQuality v1.1.1 — Bilingual Objective VPS Disk, Concurrency, Global Network & IP Quality Suite
 - Tailored for PT / Storage / Backup VPS evaluation (pure objective data, zero subjective advice)
 - Adaptive 50% capacity / 10-minute default disk budget with free-space safeguards
 - Live visual progress bar, thorough pre/post environment cleanup, and friendly kaomoji UX
@@ -41,7 +41,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from statistics import median
 
-VERSION = "v1.1.0 (2026.12.13)"
+VERSION = "v1.1.1 (2026.12.14)"
 DEFAULT_SITE_URL = os.environ.get("DQ_SITE_URL", "https://test.sakurado.top")
 
 TOOL_CREDITS = [
@@ -1551,7 +1551,7 @@ def _urllib_open(url, timeout, family_flag=None, headers=None, follow=True):
 
         handlers.extend((urllib.request.ProxyHandler({}), FamilyHTTP(), FamilyHTTPS()))
     opener = urllib.request.build_opener(*handlers)
-    request = urllib.request.Request(url, headers={"User-Agent": "DiskQuality/1.1.0", **(headers or {})})
+    request = urllib.request.Request(url, headers={"User-Agent": "DiskQuality/1.1.1", **(headers or {})})
     return opener.open(request, timeout=timeout)
 
 
@@ -3653,7 +3653,7 @@ def run_benchmark_cli(args):
         try:
             req = urllib.request.Request(
                 args.upload_url, data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json", "User-Agent": "DiskQuality-CLI/1.1.0"}, method="POST",
+                headers={"Content-Type": "application/json", "User-Agent": "DiskQuality-CLI/1.1.1"}, method="POST",
             )
             with urllib.request.urlopen(req, timeout=20) as resp:
                 rj = json.loads(resp.read().decode("utf-8"))

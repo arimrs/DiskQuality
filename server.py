@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DiskQuality v1.1.0 — Telemetry Studio & API Server (Bilingual zh/en)
+DiskQuality v1.1.1 — Telemetry Studio & API Server (Bilingual zh/en)
 - Interactive dashboard, shareable infographic, and six-page paginated terminal report
 - Hardened against Stored XSS, search-engine indexing, referrer leakage, and unmasked IP storage
 - Persistent report storage by default (DQ_TTL_SECONDS=0; optional TTL if > 0)

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# DiskQuality v1.1.0 — Bilingual PT / Storage / Backup VPS Objective Benchmark
+# DiskQuality v1.1.1 — Bilingual PT / Storage / Backup VPS Objective Benchmark
 # ==============================================================================
 set -euo pipefail
 
 SITE_URL="${DQ_SITE_URL:-https://test.sakurado.top}"
-SCRIPT_VERSION="v1.1.0"
-SCRIPT_UPDATED="2026.12.13"
+SCRIPT_VERSION="v1.1.1"
+SCRIPT_UPDATED="2026.12.14"
 YELLOW='\033[1;33m'
 GREEN='\033[1;32m'
 CYAN='\033[1;36m'
