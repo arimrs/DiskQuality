@@ -16,7 +16,7 @@
   --rose: #fb758f;
   --violet: #bfa2ff;
   --sans: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
-  --mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei", monospace;
+  --mono: "Hack Nerd Font", "Hack Nerd Font Mono", "Hack", "JetBrains Mono", "Noto Sans Mono CJK SC", "Microsoft YaHei", monospace;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
