@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 arimrs — Strictly GNU AGPLv3-only; no relicensing permitted.
 """
 DiskQuality v1.1.1 — Telemetry Studio & API Server (Bilingual zh/en)
 - Interactive dashboard, shareable infographic, and six-page paginated terminal report

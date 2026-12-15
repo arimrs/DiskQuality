@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="CHANGELOG.md"><kbd>v1.1.0</kbd></a>
-  <a href="LICENSE"><kbd>MIT License</kbd></a>
+  <a href="LICENSE"><kbd>GNU AGPL-3.0-only</kbd></a>
   <kbd>Python 3</kbd>
   <kbd>Linux Multi-Arch</kbd>
   <kbd>EN/ZH Bilingual</kbd>

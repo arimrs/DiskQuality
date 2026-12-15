@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 arimrs — Strictly GNU AGPLv3-only; no relicensing permitted.
 # ==============================================================================
 # DiskQuality v1.1.1 — Bilingual PT / Storage / Backup VPS Objective Benchmark
 # ==============================================================================
