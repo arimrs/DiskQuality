@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 arimrs — Strictly GNU AGPLv3-only; no relicensing permitted.
 """
-DiskQuality v1.1.1 — Telemetry Studio & API Server (Bilingual zh/en)
+DiskQuality v1.1.2 (2026.12.15) — Telemetry Studio & API Server (Bilingual zh/en)
 - Interactive dashboard, shareable infographic, and six-page paginated terminal report
 - Hardened against Stored XSS, search-engine indexing, referrer leakage, and unmasked IP storage
 - Persistent report storage by default (DQ_TTL_SECONDS=0; optional TTL if > 0)
@@ -20,6 +20,10 @@ import signal
 import secrets
 import string
 import tempfile
+import math
+import stat
+import ipaddress
+from contextlib import contextmanager
 import threading
 import importlib
 from importlib.util import spec_from_file_location
@@ -31,11 +35,14 @@ from types import ModuleType
 from typing import NamedTuple
 from urllib.parse import parse_qs, quote
 
+VERSION = "v1.1.2 (2026.12.15)"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DQ_DATA_DIR", os.path.join(APP_DIR, "data"))
 IP_DATA_DIR = os.path.join(DATA_DIR, "ip")
 STATS_FILE = os.environ.get("DQ_STATS_FILE", os.path.join(APP_DIR, "run_stats.json"))
-SITE_URL = os.environ.get("DQ_SITE_URL", "https://test.sakurado.top")
+SITE_URL = os.environ.get("DQ_SITE_URL", "https://test.sakurado.top").rstrip("/")
+if not re.fullmatch(r"https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?", SITE_URL):
+    raise ValueError("Invalid DQ_SITE_URL origin")
 HOST = os.environ.get("DQ_HOST", "0.0.0.0")
 PORT = int(os.environ.get("DQ_PORT", "8765"))
 TTL_SECONDS = int(os.environ.get("DQ_TTL_SECONDS", "0"))
@@ -201,28 +208,139 @@ def safe_json_for_script(obj):
 
 
 def _mask_ip_str(val):
-    s = str(val or "").strip()
-    if re.match(r"^\d+\.\d+\.\d+\.\d+$", s):
-        return re.sub(r"^(\d+\.\d+)\.\d+\.\d+$", r"\1.*.*", s)
-    if ":" in s and not s.endswith(":*:*"):
-        return re.sub(r"^([0-9a-fA-F]*:[0-9a-fA-F]*):.*$", r"\1:*:*", s)
-    return s or "Unknown"
+    return reload_runtime().core.mask_address(val)
 
 
 def sanitize_report_payload(data):
-    """Enforce server-side privacy sanitization so no hostname or unmasked IP is ever stored/served."""
-    if not isinstance(data, dict):
+    try:
+        # Check even discarded fields before projecting onto the public schema.
+        def validate(value, depth=0):
+            if depth > 12:
+                raise ValueError
+            if isinstance(value, dict):
+                if len(value) > 128:
+                    raise ValueError
+                for child in value.values():
+                    validate(child, depth + 1)
+            elif isinstance(value, list):
+                if len(value) > 512:
+                    raise ValueError
+                for child in value:
+                    validate(child, depth + 1)
+            elif isinstance(value, float) and not math.isfinite(value):
+                raise ValueError
+        validate(data)
+        clean = reload_runtime().core.public_report(data)
+        clean["site_url"] = SITE_URL
+        return clean
+    except (ValueError, TypeError, RecursionError, OverflowError):
         return None
-    topo = data.get("topology")
-    if not isinstance(topo, dict):
-        return None
-    for k in ("hostname", "ip", "real_ip", "public_ip", "client_ip"):
-        data.pop(k, None)
-        topo.pop(k, None)
-    topo["masked_ip"] = _mask_ip_str(topo.get("masked_ip", "Unknown"))
-    if "version" in data:
-        data["version"] = str(data["version"])[:64]
-    return data
+
+
+def _allow(handler, buckets, limit):
+    peer = ipaddress.ip_address(handler.client_address[0])
+    if peer.is_loopback and os.getenv("DQ_TRUST_LOOPBACK_PROXY") == "1":
+        try:
+            peer = ipaddress.ip_address(handler.headers.get("X-Real-IP", ""))
+        except ValueError:
+            pass
+    key = str(peer)
+    now = time.monotonic()
+    with _RATE_LOCK:
+        if len(buckets) >= 8192 and key not in buckets:
+            for old in list(buckets):
+                if buckets[old][-1] <= now - 60:
+                    del buckets[old]
+            if len(buckets) >= 8192:
+                return False
+        times = [t for t in buckets.get(key, ()) if t > now - 60]
+        if len(times) >= limit:
+            return False
+        buckets[key] = times + [now]
+        return True
+
+
+_STORE_LOCK = threading.Lock()
+STORE_LIMIT = int(os.getenv("DQ_STORE_LIMIT", "10000"))
+
+
+@contextmanager
+def _directory(ip):
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    fd = os.open(DATA_DIR, flags)
+    try:
+        if ip:
+            child = os.open("ip", flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _store(raw, ip):
+    suffix = ".ansi" if ip else ".json"
+    with _STORE_LOCK, _directory(ip) as directory:
+        space = os.fstatvfs(directory)
+        if space.f_bavail * space.f_frsize < 256 * 1024**2 + len(raw):
+            raise OSError("Low free space")
+        with os.scandir(directory) as entries:
+            if sum(entry.name.endswith(suffix) for entry in entries) >= STORE_LIMIT:
+                raise OSError("Report quota reached")
+        temp = "." + secrets.token_hex(16)
+        fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            rid = ("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
+                   if ip else secrets.token_urlsafe(12))
+            os.link(temp, rid + suffix, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            return rid
+        finally:
+            os.unlink(temp, dir_fd=directory)
+            os.fsync(directory)
+
+
+def _read_report(rid, ip=False):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{6,32}", rid):
+        raise FileNotFoundError
+    name = rid + (".ansi" if ip else ".json")
+    limit = MAX_IP_BYTES if ip else MAX_BODY_BYTES
+    with _directory(ip) as directory:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit or info.st_nlink != 1:
+                raise FileNotFoundError
+            age = time.time() - info.st_mtime
+            if TTL_SECONDS > 0 and age >= TTL_SECONDS:
+                raise FileNotFoundError
+            raw = stream.read(limit + 1)
+            if len(raw) > limit:
+                raise ValueError
+            return raw.decode("utf8"), max(0, int(TTL_SECONDS - age)) if TTL_SECONDS else 0
+
+
+def _clean_ansi(runtime, report):
+    if not report.strip() or len(report.splitlines()) > 400 or report.count("\x1b") > 4096:
+        raise ValueError
+    lines = []
+    for line in report.splitlines():
+        if len(line) > 2048:
+            raise ValueError
+        plain = runtime.ipquality_svg.CSI.sub("", line)
+        if "\x1b" in plain or len(plain) > 320:
+            raise ValueError
+        clean = runtime.core.public_text(plain)
+        if clean == "[redacted]":
+            raise ValueError
+        lines.append(line if plain == clean else clean)
+    cleaned = "\n".join(lines)
+    if not runtime.ipquality_svg.CSI.sub("", cleaned).strip():
+        raise ValueError
+    return cleaned
 
 
 def get_or_hit_stats(hit=False):
@@ -231,32 +349,30 @@ def get_or_hit_stats(hit=False):
     time_str = now_tpe.strftime("%Y-%m-%d %H:%M:%S")
     with _STATS_LOCK:
         st = {"total": 0, "today_date": today_str, "today": 0}
-        target_file = STATS_FILE
-        for cand in (STATS_FILE, "/tmp/diskquality_run_stats.json"):
-            if os.path.exists(cand):
-                try:
-                    with open(cand, "r", encoding="utf-8") as f:
-                        d = json.load(f)
-                    st["total"] = int(d.get("total", 0))
-                    st["today_date"] = str(d.get("today_date", today_str))
-                    st["today"] = int(d.get("today", 0))
-                    target_file = cand
-                    break
-                except Exception:
-                    pass
+        try:
+            with open(STATS_FILE, encoding="utf8", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)) as stream:
+                current = json.load(stream)
+            st.update(total=int(current["total"]), today_date=str(current["today_date"]), today=int(current["today"]))
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
         if st["today_date"] != today_str:
             st["today_date"] = today_str
             st["today"] = 0
         if hit:
             st["total"] += 1
             st["today"] += 1
-            for cand in (target_file, "/tmp/diskquality_run_stats.json"):
-                try:
-                    with open(cand, "w", encoding="utf-8") as f:
-                        json.dump(st, f)
-                    break
-                except OSError:
-                    continue
+            temp_path = None
+            try:
+                with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(STATS_FILE) or ".", delete=False) as stream:
+                    temp_path = stream.name
+                    json.dump(st, stream)
+                os.replace(temp_path, STATS_FILE)
+            except OSError:
+                if temp_path:
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
         return {
             "taipei_time": time_str,
             "today_date": st["today_date"],
@@ -269,22 +385,23 @@ def cleanup_expired():
     if TTL_SECONDS <= 0 and MAX_REPORTS <= 0:
         return
     now = time.time()
-    try:
-        entries = []
-        for fn in os.listdir(DATA_DIR):
-            if not fn.endswith(".json"): continue
-            fp = os.path.join(DATA_DIR, fn)
-            try:
-                mt = os.path.getmtime(fp)
-                if TTL_SECONDS > 0 and now - mt >= TTL_SECONDS: os.unlink(fp)
-                else: entries.append((mt, fp))
-            except OSError: pass
-        if MAX_REPORTS > 0 and len(entries) > MAX_REPORTS:
-            entries.sort(key=lambda x: x[0])
-            for _, fp in entries[: len(entries) - MAX_REPORTS]:
-                try: os.unlink(fp)
-                except OSError: pass
-    except Exception: pass
+    for ip in (False, True):
+        try:
+            with _directory(ip) as directory:
+                entries = []
+                for name in os.listdir(directory):
+                    if not name.endswith(".ansi" if ip else ".json"):
+                        continue
+                    mt = os.stat(name, dir_fd=directory, follow_symlinks=False).st_mtime
+                    if TTL_SECONDS > 0 and now - mt >= TTL_SECONDS:
+                        os.unlink(name, dir_fd=directory)
+                    else:
+                        entries.append((mt, name))
+                if MAX_REPORTS > 0:
+                    for _, name in sorted(entries)[:-MAX_REPORTS]:
+                        os.unlink(name, dir_fd=directory)
+        except OSError:
+            continue
 
 
 def _janitor():
@@ -298,19 +415,11 @@ if TTL_SECONDS > 0 or MAX_REPORTS > 0:
 
 
 def load_valid_report(rid):
-    fp = os.path.join(DATA_DIR, f"{rid}.json")
-    if not os.path.exists(fp): return None, 0
-    if TTL_SECONDS > 0:
-        age = time.time() - os.path.getmtime(fp)
-        if age >= TTL_SECONDS:
-            try: os.unlink(fp)
-            except OSError: pass
-            return None, 0
-        rem = max(0, int(TTL_SECONDS - age))
-    else:
-        rem = 0
-    with open(fp, "r", encoding="utf-8") as f:
-        return sanitize_report_payload(json.load(f)), rem
+    try:
+        raw, remaining = _read_report(rid)
+        return sanitize_report_payload(json.loads(raw, parse_constant=lambda _: None)), remaining
+    except (OSError, ValueError, RecursionError):
+        return None, 0
 
 
 _LANGUAGE_PICKER = """
@@ -525,7 +634,6 @@ def render_report_html(rid, data, rem_sec, runtime=None):
     payload = {
         "lang": lang, "data": data, "rid": rid, "pages": pages, "phases": phases,
         "regions": {country: core.I18N["en"][region] for country, region in core._HUB_REGIONS.items()},
-        "services": [name for name, _ in core.UNLOCK_PROBES],
         "ttl": max(1, (rem_sec + 59) // 60) if TTL_SECONDS > 0 else None,
         "exports": {
             "text": core.strip_ansi(sections["full"]),
@@ -558,9 +666,21 @@ def _missing_report_text():
 
 
 class Handler(BaseHTTPRequestHandler):
+    server_version = "DiskQuality"
+    sys_version = ""
+
+    def send_error(self, code, message=None, explain=None):
+        self.close_connection = True
+        self._send(code, "Request rejected", "text/plain")
+
     def log_message(self, fmt, *args): pass
 
     def _send(self, code, body, ctype="text/html; charset=utf-8", cache="no-store", extra_headers=None):
+        nonce = secrets.token_urlsafe(18)
+        if ctype.startswith("text/html") and isinstance(body, str):
+            before, separator, after = body.rpartition("<script>")
+            if separator:
+                body = before + f'<script nonce="{nonce}">' + after
         b = body.encode("utf-8") if isinstance(body, str) else body
         self.send_response(code)
         self.send_header("Content-Type", ctype)
@@ -572,8 +692,10 @@ class Handler(BaseHTTPRequestHandler):
         if ctype.startswith("text/html"):
             self.send_header(
                 "Content-Security-Policy",
-                "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             )
+        elif ctype.startswith("image/svg+xml"):
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox")
         if extra_headers:
             for hk, hv in extra_headers.items():
                 self.send_header(hk, hv)
@@ -583,6 +705,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_HEAD(self): self.do_GET()
 
     def do_GET(self):
+        try:
+            return self._get()
+        except (ValueError, TypeError, ArithmeticError, LookupError, AttributeError, RecursionError):
+            return self._send(500, "Cannot render report", "text/plain")
+
+    def _get(self):
         runtime = reload_runtime()
         core = runtime.core
         path = self.path.split("?", 1)[0]
@@ -599,16 +727,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, runtime.core_py, "text/plain; charset=utf-8", cache="no-cache")
         if path == "/api/v1/stats":
             hit = "hit=1" in self.path
-            if hit:
-                ip = (self.headers.get("X-Real-IP") or self.client_address[0] or "unknown").split(",")[0].strip()
-                now = time.time()
-                with _RATE_LOCK:
-                    hist = [t for t in _STATS_RATE_MAP.get(ip, []) if now - t < 60]
-                    if len(hist) >= 10:
-                        hit = False
-                    else:
-                        hist.append(now)
-                        _STATS_RATE_MAP[ip] = hist
+            hit = hit and _allow(self, _STATS_RATE_MAP, 10)
             return self._send(200, json.dumps(get_or_hit_stats(hit=hit)), "application/json", cache="no-store")
         if path == "/": return self._send(200, render_home_html(runtime), "text/html; charset=utf-8", cache="no-store")
 
@@ -619,16 +738,16 @@ class Handler(BaseHTTPRequestHandler):
             if not suffix:
                 return self._send(302, "", extra_headers={"Location": f"/ip/{rid}.svg"})
             try:
-                report = (Path(IP_DATA_DIR) / f"{rid}.ansi").read_bytes().decode("utf-8")
+                report = _clean_ansi(runtime, _read_report(rid, True)[0])
                 svg = _render_ip(runtime.ipquality_svg, report)
             except FileNotFoundError:
                 return self._send(404, "Not Found", "text/plain")
             except (OSError, ValueError):
-                return self._send(500, "Cannot render report", "text/plain")
+                return self._send(404, "Not Found", "text/plain")
             return self._send(200, svg, "image/svg+xml; charset=utf-8",
-                              cache="public, max-age=300", extra_headers=priv_hdrs)
+                              cache="no-store", extra_headers=priv_hdrs)
 
-        m_psvg = re.match(r"^/r/([A-Za-z0-9_-]+)/(card|full|overview|disk|endurance|netip|meta)\.svg$", path)
+        m_psvg = re.match(r"^/r/([A-Za-z0-9_-]{6,32})/(card|full|overview|disk|endurance|netip|meta)\.svg$", path)
         if m_psvg:
             rid, sec_key = m_psvg.group(1), m_psvg.group(2)
             d, rem = load_valid_report(rid)
@@ -641,7 +760,7 @@ class Handler(BaseHTTPRequestHandler):
                 svg = core.render_ansi_to_svg_str(secs[sec_key])
             return self._send(200, svg, "image/svg+xml; charset=utf-8", cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
 
-        m_svg = re.match(r"^/r/([A-Za-z0-9_-]+)\.svg$", path)
+        m_svg = re.match(r"^/r/([A-Za-z0-9_-]{6,32})\.svg$", path)
         if m_svg:
             rid = m_svg.group(1)
             d, rem = load_valid_report(rid)
@@ -649,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
             d["report_url"] = f"{SITE_URL}/r/{rid}"
             return self._send(200, core.render_ansi_to_svg_str(core.render_p2_ansi(d, site_url=SITE_URL)), "image/svg+xml; charset=utf-8", cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
 
-        m_r = re.match(r"^/r/([A-Za-z0-9_-]+)$", path)
+        m_r = re.match(r"^/r/([A-Za-z0-9_-]{6,32})$", path)
         if m_r:
             rid = m_r.group(1)
             d, rem = load_valid_report(rid)
@@ -657,74 +776,76 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, render_report_html(rid, d, rem, runtime), cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
         return self._send(404, "Not Found", "text/plain")
 
-    def _upload_ip(self, runtime, query):
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            return self._send(400, "Invalid content length", "text/plain")
-        if length <= 0 or length > MAX_IP_BYTES:
-            return self._send(413 if length > MAX_IP_BYTES else 400, "Invalid size", "text/plain")
-        raw = self.rfile.read(length)
-        if len(raw) != length or not raw.strip():
-            return self._send(400, "Empty or incomplete report", "text/plain")
-        try:
-            _render_ip(runtime.ipquality_svg, raw.decode("utf-8"))
-        except ValueError:
-            return self._send(400, "Invalid ANSI report", "text/plain")
-
-        # Publish only complete files and never overwrite a colliding ID.
-        try:
-            with tempfile.NamedTemporaryFile(dir=IP_DATA_DIR) as tmp:
-                tmp.write(raw)
-                tmp.flush()
-                while True:
-                    rid = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
-                    try:
-                        os.link(tmp.name, os.path.join(IP_DATA_DIR, f"{rid}.ansi"))
-                        break
-                    except FileExistsError:
-                        continue
-        except OSError:
-            return self._send(500, "Cannot store report", "text/plain")
-
-        url = f"{SITE_URL}/ip/{rid}.svg"
-        if "text" in parse_qs(query).get("format", []) or "text/plain" in self.headers.get("Accept", "").lower():
-            return self._send(200, url + "\n", "text/plain; charset=utf-8")
-        return self._send(200, json.dumps({"ok": True, "id": rid, "url": url}), "application/json")
-
     def do_POST(self):
-        runtime = reload_runtime()
         path, _, query = self.path.partition("?")
-        if path == "/api/ip/upload":
-            return self._upload_ip(runtime, query)
-        if path in ("/api/v1/record", "/api/upload"):
-            ip = (self.headers.get("X-Real-IP") or self.client_address[0] or "unknown").split(",")[0].strip()
-            now = time.time()
-            with _RATE_LOCK:
-                hist = [t for t in _RATE_MAP.get(ip, []) if now - t < 60]
-                if len(hist) >= 5: return self._send(429, json.dumps({"ok": False, "error": "rate limit"}), "application/json")
-                hist.append(now); _RATE_MAP[ip] = hist
-            try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                return self._send(400, json.dumps({"ok": False, "error": "invalid content-length"}), "application/json")
-            if length <= 0 or length > MAX_BODY_BYTES: return self._send(400, json.dumps({"ok": False, "error": "invalid size"}), "application/json")
-            try:
-                raw_data = json.loads(self.rfile.read(length).decode("utf-8"))
-            except Exception:
-                return self._send(400, json.dumps({"ok": False, "error": "invalid json"}), "application/json")
-            data = sanitize_report_payload(raw_data)
-            if not data:
-                return self._send(400, json.dumps({"ok": False, "error": "invalid schema"}), "application/json")
-            cleanup_expired()
-            rid = secrets.token_urlsafe(12)
-            with open(os.path.join(DATA_DIR, f"{rid}.json"), "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            return self._send(200, json.dumps({"ok": True, "id": rid, "ttl_seconds": TTL_SECONDS, "url": f"{SITE_URL}/r/{rid}"}), "application/json")
-        return self._send(404, "Not Found", "text/plain")
+        if path not in ("/api/ip/upload", "/api/v1/record", "/api/upload"):
+            return self._send(404, "Not Found", "text/plain")
+        if not _allow(self, _RATE_MAP, 5):
+            return self._send(429, "Rate limit", "text/plain", extra_headers={"Retry-After": "60"})
+        ip = path == "/api/ip/upload"
+        limit = MAX_IP_BYTES if ip else MAX_BODY_BYTES
+        lengths = self.headers.get_all("Content-Length", [])
+        if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                or not re.fullmatch("[0-9]{1,12}", lengths[0]) or int(lengths[0]) == 0):
+            return self._send(400, "Invalid length", "text/plain")
+        length = int(lengths[0])
+        if length > limit:
+            return self._send(413, "Report too large", "text/plain")
+        runtime = reload_runtime()
+        try:
+            raw = self.rfile.read(length)
+            if len(raw) != length:
+                raise ValueError
+            if ip:
+                report = _clean_ansi(runtime, raw.decode("utf8"))
+                _render_ip(runtime.ipquality_svg, report)
+                raw = report.encode("utf8")
+            else:
+                data = sanitize_report_payload(json.loads(raw.decode("utf8")))
+                if not data:
+                    raise ValueError
+                raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+                if len(raw) > limit:
+                    return self._send(413, "Report too large", "text/plain")
+                runtime.core.render_visual_card_svg(data)
+                runtime.core.build_sections(data)
+        except (ValueError, RecursionError, TypeError, AttributeError, ArithmeticError, LookupError, OSError):
+            return self._send(400, "Invalid report", "text/plain")
+        try:
+            rid = _store(raw, ip)
+        except OSError:
+            return self._send(507, "Cannot store report", "text/plain")
+        url = f"{SITE_URL}/ip/{rid}.svg" if ip else f"{SITE_URL}/r/{rid}"
+        if ip and ("text" in parse_qs(query).get("format", []) or "text/plain" in self.headers.get("Accept", "").lower()):
+            return self._send(200, url + "\n", "text/plain; charset=utf-8")
+        result = {"ok": True, "id": rid, "url": url}
+        if not ip:
+            result["ttl_seconds"] = TTL_SECONDS
+        return self._send(200, json.dumps(result), "application/json")
+
+
+class ReportServer(ThreadingHTTPServer):
+    slots = threading.BoundedSemaphore(12)
+
+    def process_request(self, request, client_address):
+        if not self.slots.acquire(False):
+            self.shutdown_request(request)
+            return
+        try:
+            request.settimeout(10)
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
 
 
 if __name__ == "__main__":
     _install_reload_signal()
     cleanup_expired()
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    ReportServer((HOST, PORT), Handler).serve_forever()

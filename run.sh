@@ -2,13 +2,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 arimrs — Strictly GNU AGPLv3-only; no relicensing permitted.
 # ==============================================================================
-# DiskQuality v1.1.1 — Bilingual PT / Storage / Backup VPS Objective Benchmark
+# DiskQuality v1.1.2 — Bilingual PT / Storage / Backup VPS Objective Benchmark
 # ==============================================================================
 set -euo pipefail
 
 SITE_URL="${DQ_SITE_URL:-https://test.sakurado.top}"
-SCRIPT_VERSION="v1.1.1"
-SCRIPT_UPDATED="2026.12.14"
+if [[ ! "$SITE_URL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]; then
+    echo "DQ_SITE_URL must be an HTTPS origin" >&2
+    exit 1
+fi
+SCRIPT_VERSION="v1.1.2"
+SCRIPT_UPDATED="2026.12.15"
 YELLOW='\033[1;33m'
 GREEN='\033[1;32m'
 CYAN='\033[1;36m'
@@ -69,13 +73,18 @@ BENCH_PID=""
 fetch_url() {
     local url="$1" timeout="$2" dest="$3"
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSLm "$timeout" "$url" -o "$dest" && return 0
+        curl -q -fsSLm "$timeout" --proto "=https" -o "$dest" -- "$url" && return 0
     fi
     if command -v wget >/dev/null 2>&1; then
-        wget -q -T "$timeout" -t 1 -O "$dest" "$url" && return 0
+        wget --https-only -q -T "$timeout" -t 1 -O "$dest" -- "$url" && return 0
     fi
     python3 -c '
 import shutil, sys, urllib.request
+class SecureRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if newurl.startswith("https://"):
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+urllib.request.install_opener(urllib.request.build_opener(SecureRedirect()))
 with urllib.request.urlopen(sys.argv[1], timeout=float(sys.argv[2])) as response, open(sys.argv[3], "wb") as file:
     shutil.copyfileobj(response, file)
 ' "$url" "$timeout" "$dest"
@@ -202,7 +211,7 @@ if [[ -n "$STATS_JSON" ]]; then
     _t=$(printf '%s' "$STATS_JSON" | sed -n 's/.*"taipei_time"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
     _tot=$(printf '%s' "$STATS_JSON" | sed -n 's/.*"total_runs"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p')
     _tod=$(printf '%s' "$STATS_JSON" | sed -n 's/.*"today_runs"[[:space:]]*:[[:space:]]*\([0-9]*\).*/\1/p')
-    [[ -n "$_t" ]] && TPE_TIME="$_t"
+    [[ "$_t" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]][0-9:]{8}$ ]] && TPE_TIME="$_t"
     [[ -n "$_tot" ]] && TOTAL_RUNS="$_tot"
     [[ -n "$_tod" ]] && TODAY_RUNS="$_tod"
 fi

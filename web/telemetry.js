@@ -614,14 +614,14 @@ function initReport() {
         );
         cpuMetrics.append(line, bar);
       });
-      if (cpu.url && /^https?:\/\//.test(cpu.url)) {
+      if (cpu.url && /^https:\/\/browser\.geekbench\.com\/v[56]\/cpu\/\d+$/.test(cpu.url)) {
         const a = el("a", "gb-link", L.gbView);
         a.href = cpu.url;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         cpuMetrics.append(a);
       }
-    } else if (cpu.url && /^https?:\/\//.test(cpu.url)) {
+    } else if (cpu.url && /^https:\/\/browser\.geekbench\.com\/v[56]\/cpu\/\d+$/.test(cpu.url)) {
       cpuMetrics.append(pill(text(cpu.version || "Geekbench"), "violet"));
       cpuMetrics.append(pill(text(cpu.note || (lang === "zh" ? "结果页受 CF 保护，请点击查看" : "Result behind Cloudflare")), "amber"));
       const a = el("a", "gb-link", L.gbView);
@@ -1174,7 +1174,7 @@ function initReport() {
     if (probes.size) {
       let cPass = 0, cRest = 0, cDeny = 0;
       const grid = el("div", "unlock-grid");
-      const svcList = settings.services.length ? settings.services : Array.from(probes.keys());
+      const svcList = Array.from(probes.keys());
       for (const service of svcList) {
         const probe = probes.get(service);
         const st = probeState(probe);
@@ -1191,6 +1191,7 @@ function initReport() {
       }
       const sumBar = el("div", "unlock-summary");
       sumBar.append(
+        pill((cPass + cRest / 2).toFixed(1) + "/" + probes.size, "cyan"),
         pill("✔ " + L.pass + " " + cPass, "green"),
         ...(cRest > 0 ? [pill("◐ " + L.restricted + " " + cRest, "amber")] : []),
         pill("✘ " + L.deny + " " + cDeny, cDeny > 0 ? "rose" : "subtle")

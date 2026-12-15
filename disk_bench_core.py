@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 arimrs — Strictly GNU AGPLv3-only; no relicensing permitted.
 """
-DiskQuality v1.1.1 — Bilingual Objective VPS Disk, Concurrency, Global Network & IP Quality Suite
+DiskQuality v1.1.2 — Bilingual Objective VPS Disk, Concurrency, Global Network & IP Quality Suite
 - Tailored for PT / Storage / Backup VPS evaluation (pure objective data, zero subjective advice)
 - Adaptive 50% capacity / 10-minute default disk budget with free-space safeguards
 - Live visual progress bar, thorough pre/post environment cleanup, and friendly kaomoji UX
@@ -34,7 +34,9 @@ import subprocess
 import threading
 import tarfile
 import unicodedata
+import urllib.parse
 import urllib.request
+from decimal import Decimal, ROUND_HALF_UP
 import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
@@ -43,7 +45,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from statistics import median
 
-VERSION = "v1.1.1 (2026.12.14)"
+VERSION = "v1.1.2 (2026.12.15)"
 DEFAULT_SITE_URL = os.environ.get("DQ_SITE_URL", "https://test.sakurado.top")
 
 TOOL_CREDITS = [
@@ -76,21 +78,27 @@ GLOBAL_TCP_TARGETS = [
     ("Amsterdam (NL)",   "speedtest.ams1.nl.leaseweb.net", 80),
 ]
 
+# Unofficial Python adaptation of Section 5 in https://github.com/xykt/IPQuality
+# (c) 2023-2026 xykt, XYCS-1.0. Maintained fork by arimrs, ported 2026-12-14.
 UNLOCK_PROBES = [
-    ("Cloudflare", "https://www.cloudflare.com/cdn-cgi/trace"),
-    ("Google",     "https://www.google.com/search?q=diskquality&hl=en"),
-    ("YouTube",    "https://www.youtube.com/premium"),
-    ("Netflix",    "https://www.netflix.com/title/70143836"),
-    ("Disney+",    "https://www.disneyplus.com/"),
-    ("TikTok",     "https://www.tiktok.com/"),
-    ("OpenAI",     "https://api.openai.com/v1/models"),
-    ("Reddit",     "https://www.reddit.com/"),
-    ("GitHub",     "https://github.com/"),
-    ("Steam",      "https://store.steampowered.com/"),
+    ("TikTok", "https://www.tiktok.com/"),
+    ("Disney+", "https://disney.api.edge.bamgrid.com/devices"),
+    ("Netflix", "https://www.netflix.com/title/"),
+    ("YouTube", "https://www.youtube.com/premium"),
+    ("AmazonPV", "https://www.primevideo.com/"),
+    ("Reddit", "https://www.reddit.com/"),
+    ("ChatGPT", "https://api.openai.com/compliance/cookie_requirements"),
+    ("Spotify", "https://spclient.wg.spotify.com/signup/public/v1/account"),
+    ("Quora", "https://www.quora.com/"),
+    ("Claude", "https://api.anthropic.com/v1/messages"),
+    ("Gemini", "https://gemini.google.com/"),
+    ("Max", "https://www.max.com/"),
+    ("DAZN", "https://startup.core.indazn.com/misl/v5/Startup"),
+    ("Twitch", "https://www.twitch.tv/"),
 ]
 
 CHROME_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
     "Sec-Fetch-Dest": "document",
@@ -951,7 +959,7 @@ def collect_system_topology(target_dir="/", forced_profile="auto", public_ip=Non
     inventory["mounted_data_disks"] = inventory["mounted_data_disks"][:12]
     dev_src, fs_type = target_disk["dev"], target_disk["fstype"]
     base_dev, iostat_dev = _block_devices(dev_src)
-    sb = f"/sys/block/{base_dev}" if base_dev else ""
+    sb = shlex.quote(f"/sys/block/{base_dev}") if base_dev else ""
     if sb:
         _, model, _ = run_cmd(f"cat {sb}/device/model 2>/dev/null || echo 'Physical/Virtual Disk'")
         _, rota, _ = run_cmd(f"cat {sb}/queue/rotational 2>/dev/null || echo '?'")
@@ -1051,7 +1059,7 @@ def run_geekbench(mode, work_dir):
         for version in versions:
             url = f"https://cdn.geekbench.com/Geekbench-{version}-{platform}.tar.gz"
             if shutil.which("curl"):
-                rc, code, _ = run_cmd(["curl", "-fsSLm", "120", "-w", "%{http_code}", "-o", tgz, url], timeout=122)
+                rc, code, _ = run_cmd(["curl", "-q", "--proto", "=https", "-fsSLm", "120", "-w", "%{http_code}", "-o", tgz, url], timeout=122)
                 if rc == 0 and code == "200":
                     break
             else:
@@ -1067,8 +1075,16 @@ def run_geekbench(mode, work_dir):
             if hasattr(tarfile, "data_filter"):
                 with tarfile.open(tgz, "r:gz") as archive:
                     archive.extractall(gb_dir, filter="data")
-            elif run_cmd(["tar", "-xzf", tgz, "-C", gb_dir, "--strip-components=1"], timeout=30)[0]:
-                return {**result, "error": "archive_invalid"}
+            else:
+                # Older Python lacks the safe tar extraction filter.
+                with tarfile.open(tgz, "r:gz") as archive:
+                    for member in archive:
+                        if (not member.isfile() or Path(member.name).name != bin_name
+                                or member.size > 512 * 1024**2):
+                            continue
+                        with archive.extractfile(member) as source, open(os.path.join(gb_dir, bin_name), "xb") as dest:
+                            shutil.copyfileobj(source, dest)
+                        break
         except (OSError, tarfile.TarError, EOFError):
             return {**result, "error": "archive_invalid"}
         bin_path = next((os.path.join(root, bin_name) for root, _, files in os.walk(gb_dir) if bin_name in files), None)
@@ -1331,7 +1347,7 @@ def run_fio_job(name, filepath, size_gb, rw, bs, iodepth, numjobs, runtime, dire
     if ramp_time: cmd += f" --ramp_time={ramp_time}"
     setup_timeout = max(90, int(size_gb * 1024 / max(probe_write_mbs, 25.0) * 0.25))
     timeout = min(runtime + 240, runtime + ramp_time + setup_timeout)
-    rc, out, _ = run_cmd(cmd, timeout=timeout)
+    rc, out, _ = run_cmd(shlex.split(cmd), timeout=timeout)
     if rc != 0 or not out: return {"name": name, "error": True}
     try:
         s_idx, e_idx = out.find("{"), out.rfind("}")
@@ -1406,7 +1422,7 @@ def run_global_network_tests(network_env=None):
     def download(name, url):
         mbs = 0.0
         if shutil.which("curl"):
-            cmd = ["curl", "-fsSLm", "15", "-o", os.devnull, "-w", "%{speed_download}"]
+            cmd = ["curl", "-q", "--proto", "=https", "-fsSLm", "15", "-o", os.devnull, "-w", "%{speed_download}"]
             if flag:
                 cmd.extend((flag, "--noproxy", "*"))
             rc, speed, _ = run_cmd([*cmd, url], timeout=17)
@@ -1510,8 +1526,14 @@ def detect_network_environment(raw_ip, ip_family, *, public_ips=None):
     return dict(has_ipv4=has_ipv4, has_ipv6=has_ipv6, nat_detected=nat, network_mode=mode)
 
 
-def _urllib_open(url, timeout, family_flag=None, headers=None, follow=True):
-    handlers = []
+def _urllib_open(url, timeout, family_flag=None, headers=None, follow=True, data=None):
+    class SecureRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if req.type == "https" and not newurl.startswith("https://"):
+                return None
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    handlers = [SecureRedirect()] if follow else []
     if not follow:
         class NoRedirect(urllib.request.HTTPRedirectHandler):
             def redirect_request(self, *args, **kwargs):
@@ -1553,18 +1575,19 @@ def _urllib_open(url, timeout, family_flag=None, headers=None, follow=True):
 
         handlers.extend((urllib.request.ProxyHandler({}), FamilyHTTP(), FamilyHTTPS()))
     opener = urllib.request.build_opener(*handlers)
-    request = urllib.request.Request(url, headers={"User-Agent": "DiskQuality/1.1.1", **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={"User-Agent": "DiskQuality/1.1.2", **(headers or {})})
     return opener.open(request, timeout=timeout)
 
 
-def _urllib_fetch(url, timeout, family_flag, headers, follow):
+def _urllib_fetch(url, timeout, family_flag, headers, follow, data=None, include_headers=False):
     try:
         try:
-            response = _urllib_open(url, timeout, family_flag, headers, follow)
+            response = _urllib_open(url, timeout, family_flag, headers, follow, data)
         except urllib.error.HTTPError as error:
             response = error
         with response:
-            return response.code, response.read(4 * 1024**2).decode("utf-8", "replace"), response.geturl()
+            prefix = str(response.headers) if include_headers else ""
+            return response.code, prefix + response.read(8 * 1024**2).decode("utf-8", "replace"), response.geturl()
     except (OSError, http.client.HTTPException, ValueError):
         return 0, "", url
 
@@ -1572,7 +1595,7 @@ def _urllib_fetch(url, timeout, family_flag, headers, follow):
 def _curl_fetch(url, timeout=7, family_flag="-4", headers=None, follow=True):
     if not shutil.which("curl"):
         return _urllib_fetch(url, timeout, family_flag, headers, follow)
-    cmd = ["curl", "-sS", "-m", str(timeout), "--compressed"]
+    cmd = ["curl", "-q", "--proto", "=https" if url.startswith("https:") else "=http,https", "--max-filesize", "4194304", "-sS", "-m", str(timeout), "--compressed"]
     if family_flag:
         cmd.extend((family_flag, "--noproxy", "*"))
     if follow:
@@ -1596,65 +1619,244 @@ def _trace_country(body):
     return match.group(1).upper() if match else ""
 
 
+def unlock_score(probes):
+    """Use the report's actual denominator, including legacy ok-only records."""
+    counts = Counter(_platform_state(p) for p in probes)
+    passed, limited = counts["pass"], counts["restricted"]
+    total = len(probes)
+    points = passed + limited * 0.5
+    pct = (Decimal(points) * 100 / max(total, 1)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return dict(unlock_points=points, unlock_total=total, unlock_score_display=f"{points:.1f}/{total}",
+                unlock_pct=float(pct), passed_count=passed, restricted_count=limited,
+                denied_count=total - passed - limited, **({"unlock_score_14": points} if total == 14 else {}))
+
+
+def _media_fetch(url, family, deadline, headers=None, data=None, options=(), follow=True):
+    remaining = deadline - time.monotonic()
+    if remaining < 0.05:
+        return 0, "", url
+    headers = {"User-Agent": CHROME_HEADERS["User-Agent"], **(headers or {})}
+    if not shutil.which("curl"):
+        # A separate interpreter bounds DNS resolution and slow reads too.
+        headers.pop("Accept-Encoding", None)
+        payload = dict(url=url, timeout=remaining, family_flag=family, headers=headers,
+                       follow=follow and data is None, data=data, include_headers="-i" in options)
+        try:
+            result = subprocess.run([sys.executable, "-IB", __file__, "--media-worker"],
+                                    input=json.dumps(payload).encode(), timeout=remaining, check=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            return tuple(json.loads(result.stdout))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 0, "", url
+    cmd = ["curl", "-q", "-s", "--compressed", "--noproxy", "*", "--proto", "=https",
+           "--max-time", str(round(remaining, 3)), "--max-filesize", "8388608", "--max-redirs", "5"]
+    if family:
+        cmd.append(family)
+    if data is None and follow:
+        cmd.append("-L")
+    elif data is not None:
+        cmd.extend(["--data-binary", "@-"])
+    for k, v in headers.items():
+        cmd.extend(["-H", f"{k}: {v}"])
+    cmd.extend([*options, "-w", "\n%{http_code}\n%{url_effective}", url])
+    try:
+        result = subprocess.run(cmd, input=data.encode() if data else None, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=remaining, check=True)
+        body, code, effective = result.stdout.decode("utf8", "replace").rsplit("\n", 2)
+        return int(code), body, effective
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0, "", url
+
+
 def _platform_probe(name, url, family_flag):
-    def result(state, code, detail):
-        return {"service": name, "state": state, "detail": detail, "ok": state == "pass", "code": code}
+    # All requests for one service share a single wall-clock budget.
+    deadline = time.monotonic() + 7.8
+    code, region = 0, ""
 
-    if not family_flag:
-        return result("denied", 0, "IP unavailable")
+    resolve = ()
+    if name == "Reddit" and family_flag == "-6":
+        for host in ("reddit.com", "dualstack.reddit.map.fastly.net"):
+            try:
+                reply = subprocess.run(["getent", "ahostsv6", host], timeout=1, check=True,
+                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                address = ipaddress.IPv6Address(reply.stdout.split()[0].decode())
+                if address.ipv4_mapped is None:
+                    resolve = ("--resolve", f"www.reddit.com:443:[{address}]")
+                    break
+            except (OSError, subprocess.SubprocessError, IndexError, ValueError):
+                continue
 
-    def fetch(endpoint):
-        code, body, effective_url = _curl_fetch(endpoint, family_flag=family_flag, headers=CHROME_HEADERS)
-        return code, body.lower(), effective_url.lower()
+    def fetch(target=url, **kwargs):
+        if resolve:
+            kwargs["options"] = (*kwargs.get("options", ()), *resolve)
+        return _media_fetch(target, family_flag, deadline, **kwargs)
 
-    code, body, effective_url = fetch(url)
-    reachable = 200 <= code < 400
-    if name == "Reddit":
-        blocked = "blocked by network security" in body or "whoa there" in body
-        if code == 200 and not blocked:
-            via_js = "shreddit" in body and "solution" in body[:2500]
-            return result("pass", code, "Browser OK (JS)" if via_js else "Direct")
-        if code in (403, 429) or blocked:
-            login_code, login_body, _ = fetch("https://www.reddit.com/login/")
-            if login_code == 200 and "blocked by network security" not in login_body:
-                return result("restricted", 403, "Login Req (Anon 403)")
-            return result("denied", code or 403, "IP Blocked")
-        return result("denied", code, f"HTTP {code}" if code else "Timeout")
-    if name == "Netflix":
-        original_code, _, _ = fetch("https://www.netflix.com/title/80018499")
-        if code == 200 and not any(marker in body for marker in ("not available", "oh no!", "404 not found")):
-            return result("pass", code, "Full Unlock")
-        if original_code == 200:
-            return result("restricted", original_code, "Originals Only")
-        return result("denied", code, "Blocked")
-    if name == "OpenAI":
-        trace_code, trace_body, _ = fetch("https://chatgpt.com/cdn-cgi/trace")
-        loc = _trace_country(trace_body)
-        api_ok = code in (200, 401)
-        web_ok = trace_code == 200 and bool(loc) and loc not in {"CN", "HK", "MO", "RU", "BY", "IR", "KP", "CU", "SY"}
-        if api_ok and web_ok:
-            return result("pass", code, f"API+Web ({loc})")
-        if api_ok or web_ok:
-            return result("restricted", code, f"Partial ({loc or '?'})")
-        return result("denied", code, f"Blocked ({loc})" if loc else "Blocked")
-    if name == "Google":
-        if "sorry/index" in effective_url or code == 429 or "unusual traffic" in body:
-            return result("restricted", code, "CAPTCHA")
-        return result("pass", code, "Clean") if reachable else result("denied", code, "Blocked")
-    if name == "YouTube":
-        if reachable and "not available in your country" in body:
-            return result("restricted", code, "No Premium")
-        return result("pass", code, "Premium OK") if reachable else result("denied", code, "Blocked")
-    if name == "Disney+":
-        if reachable and "unavailable" not in effective_url and not any(
-                marker in body for marker in ("not available in your region", "disney+ is not available")):
-            return result("pass", code, "Reachable")
-        return result("denied", code, "Geo-Blocked" if code == 200 else f"HTTP {code}")
-    if name == "Cloudflare":
-        return result("pass", code, f"Edge ({_trace_country(body) or '?'})") if code == 200 else result("denied", code, f"HTTP {code}")
-    blocked = re.search(r"\b(?:403 forbidden|403 access denied|request blocked|access denied|blocked by network security)\b",
-                        body[:2500])
-    return result("pass", code, "Reachable") if reachable and not blocked else result("denied", code, "Blocked")
+    def match(pattern, text):
+        found = re.search(pattern, text, re.I)
+        return found[1] if found else ""
+
+    def country(key, body):
+        return match(r'"' + key + r'"\s*:\s*"([a-z]{2})"', body)
+
+    def finish(state="denied", detail=""):
+        rc = region.upper() if isinstance(region, str) and re.fullmatch("[a-zA-Z]{2}", region) else ""
+        return dict(service=name, state=state, ok=state == "pass", code=code, region=rc,
+                    detail=detail or {"pass": "Unlocked", "restricted": "Limited", "denied": "Blocked" if code else "Failed"}[state])
+
+    def check(ok):
+        return finish("pass" if ok else "denied")
+
+    try:
+        if name == "Disney+":
+            key = "ZGlzbmV5JmJyb3dzZXImMS4wLjA.Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84"
+            auth = {"Authorization": "Bearer " + key}
+            code, body, _ = fetch(headers={**auth, "Content-Type": "application/json; charset=UTF-8"},
+                                  data='{"deviceFamily":"browser","applicationRuntime":"chrome","deviceProfile":"windows","attributes":{}}')
+            assertion = json.loads(body)["assertion"]
+            api = "https://disney.api.edge.bamgrid.com/"
+            code, body, _ = fetch(api + "token", headers=auth, data="grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange&latitude=0&longitude=0&platform=browser&subject_token=" + urllib.parse.quote(assertion, safe="") + "&subject_token_type=urn%3Abamtech%3Aparams%3Aoauth%3Atoken-type%3Adevice")
+            if "forbidden-location" in body or "403 ERROR" in body:
+                return finish()
+            token = json.loads(body)["refresh_token"]
+            payload = {"query": "mutation refreshToken($input: RefreshTokenInput!) { refreshToken(refreshToken: $input) { activeSession { sessionId } } }",
+                       "variables": {"input": {"refreshToken": token}}}
+            code, body, _ = fetch(api + "graph/v1/device/graphql", headers={"Authorization": key}, data=json.dumps(payload))
+            session = json.loads(body)["extensions"]["sdk"]["session"]
+            region = session["location"]["countryCode"]
+            if region == "JP":
+                return finish("pass")
+            preview_code, _, preview = fetch("https://disneyplus.com")
+            if not region or not preview_code or ("preview" in preview and "unavailable" in preview):
+                return finish()
+            return finish({True: "pass", False: "restricted"}[session["inSupportedLocation"]])
+
+        if name == "Netflix":
+            pages = []
+            for title in ("81280792", "70143836"):
+                code, body, _ = fetch(url + title, options=("--tlsv1.3",))
+                if not body or code >= 400:
+                    return finish()
+                region = match(r'"id"\s*:\s*"([A-Z]{2})"[^{}]*"countryName"', body) or region
+                pages.append("Oh no!" in body)
+            return finish("restricted", "Originals") if all(pages) else finish("pass")
+
+        if name == "ChatGPT":
+            browser = {"User-Agent": CHROME_HEADERS["User-Agent"].replace("136.", "119.") + " Edg/119.0.0.0",
+                       "Accept-Language": "zh-CN,zh;q=0.9", "sec-ch-ua-mobile": "?0",
+                       "sec-ch-ua-platform": '"Windows"', "sec-ch-ua": '"Microsoft Edge";v="119", "Chromium";v="119", "Not?A_Brand";v="24"'}
+            headers = {**browser, "Authorization": "Bearer null", "Content-Type": "application/json",
+                       "Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-site",
+                       "Origin": "https://platform.openai.com", "Referer": "https://platform.openai.com/"}
+            code, body, _ = fetch(headers=headers, follow=False)
+            app_code, app_body, _ = fetch("https://ios.chat.openai.com/", follow=False, headers={**CHROME_HEADERS, **browser, "Sec-Fetch-User": "?1", "Upgrade-Insecure-Requests": "1"})
+            # Match the fork’s body markers. The iOS endpoint may return 403 without a VPN marker.
+            web = bool(code) and "unsupported_country" not in body
+            if "unsupported_country" in body:
+                web = fetch("https://chatgpt.com/favicon.ico", follow=False, headers={
+                    **headers, "Origin": "https://chatgpt.com", "Referer": "https://chatgpt.com/"
+                })[0] not in (0, 403)
+            app = bool(app_code) and "VPN" not in app_body
+            region = _trace_country(fetch("https://chat.openai.com/cdn-cgi/trace")[1])
+            if family_flag == "-6" and not code and app:
+                return finish("pass")
+            if web != app:
+                return finish("restricted", "Web only" if web else "App only")
+            return check(web and app)
+
+        if name == "Claude":
+            region = _trace_country(fetch("https://claude.ai/cdn-cgi/trace")[1])
+            code, body, _ = fetch()
+            return check(code in (200, 400, 401, 405) and "unsupported_country" not in body.lower()
+                         and region not in ("CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU"))
+
+        if name in ("Spotify", "DAZN"):
+            if name == "Spotify":
+                code, body, _ = fetch(data="birth_day=11&birth_month=11&birth_year=2000&collect_personal_info=undefined&creation_flow=&creation_point=https%3A%2F%2Fwww.spotify.com%2Fhk-en%2F&displayname=test&gender=male&iagree=1&key=a1e486e2729f46d6bb368d6b2bcda326&platform=www&referrer=&send-email=0&thirdpartyemail=0&identifier_token=AgE6TUhGOFRg")
+                region = country("country", body)
+                status = json.loads(body)["status"]
+                if status != 320:
+                    return check(status in (1, 311))
+                home = "https://open.spotify.com/"
+            else:
+                home = "https://www.dazn.com/"
+                code, body, _ = fetch(headers={"Content-Type": "application/json", "Origin": home[:-1], "Referer": home},
+                                      data='{"LandingPageKey":"generic","Languages":"en","Platform":"web","PlatformAttributes":{},"Manufacturer":"","PromoCode":"","Version":"2"}')
+                region = country("GeolocatedCountry", body)
+                allowed = match(r'"isAllowed"\s*:\s*(true|false)', body)
+                if allowed or code != 403:
+                    return check(allowed == "true")
+            return finish("restricted" if fetch(home)[0] == 200 else "denied")
+
+        headers = dict(CHROME_HEADERS)
+        if name == "TikTok":
+            headers = {}
+        if name == "YouTube":
+            headers = {"Accept-Language": "en", "Cookie": "YSC=BiCUU3-5Gdk; CONSENT=YES+cb.20220301-11-p0.en+FX+700; GPS=1; VISITOR_INFO1_LIVE=4VwPMkB7W5A; PREF=tz=Asia.Shanghai; _gcl_au=1.1.1809531354.1646633279"}
+        code, body, effective = fetch(headers=headers, options=("-i",) if name == "Quora" else ())
+        if name == "Reddit":
+            pattern = r'country="([A-Z]{2})"'
+            region = match(pattern, body) or country("countryCode", body)
+            blocked = re.search("blocked by network security|whoa there", body, re.I)
+            state = "pass" if code == 200 and not blocked else "denied"
+            if blocked or code in (403, 429):
+                login, page, _ = fetch(url + "login/", headers=headers)
+                if login == 200 and "blocked by network security" not in page.lower():
+                    state = "restricted"
+            if not region and state != "denied":
+                region = match(pattern, fetch(url + "svc/shreddit/reddit-chat", headers={"Referer": url})[1])
+            return finish(state, "Login only" if state == "restricted" else "")
+        if name == "Quora":
+            challenge = re.search(r"cf-mitigated:\s*challenge|Just a moment", body, re.I)
+            if code in (403, 503) and challenge:
+                return finish("restricted", "Challenge")
+            return check(code == 200 and not challenge)
+        if name == "Twitch":
+            if re.search("not available in your (region|country)|access denied|geo-blocked", body, re.I):
+                return finish()
+            if code == 429:
+                return finish("restricted")
+            client = match(r'clientId="([a-z0-9]+)"', body)
+            if code != 200 or "window.__twilight" not in body or not client:
+                return finish()
+            code, body, _ = fetch("https://gql.twitch.tv/gql", data='{"query":"{ requestInfo { countryCode } }"}',
+                                  headers={"Client-ID": client, "Content-Type": "application/json", "Origin": url[:-1], "Referer": url})
+            if code in (401, 403, 429, 451):
+                return finish("restricted")
+            region = json.loads(body)["data"]["requestInfo"]["countryCode"]
+            return check(code == 200 and isinstance(region, str) and re.fullmatch("[A-Za-z]{2}", region))
+        if name == "TikTok":
+            target = url
+            if "Please wait..." in body:
+                target += "explore"
+                code, body, _ = fetch(target)
+            region = country("region", body)
+            if not region:
+                code, body, _ = fetch(target, headers={**CHROME_HEADERS, "Accept-Language": "en", "Accept-Encoding": "gzip"})
+                region = country("region", body)
+                return finish("restricted" if code == 200 and region else "denied")
+            return check(code == 200)
+        if code != 200:
+            return finish()
+        if name == "YouTube":
+            region = country("contentRegion", body)
+            return check("www.google.cn" not in body and "Premium is not available in your country" not in body and "ad-free" in body)
+        if name == "AmazonPV":
+            region = country("currentTerritory", body)
+            return check(region)
+        if name == "Gemini":
+            region = match(r',2,1,200,"([a-z]{2})"', body)
+            return check("/faq" not in effective and "unavailable" not in effective and
+                         not re.search("not available in your country|isn.?t supported in your country", body, re.I))
+        if name == "Max":
+            region = match(r'/([a-z]{2})/[a-z]{2}', urllib.parse.urlsplit(effective).path)
+            codes = set(re.findall(r'"countryCode":"([A-Z]{2})"', body))
+            if not region and len(codes) == 1:
+                region = codes.pop()
+            return check("geo-availability" not in effective and
+                         not re.search("not available in your region|Max is not available", body, re.I))
+    except (ValueError, KeyError, TypeError, RecursionError, AttributeError):
+        return finish("denied", "Failed")
+    return finish()
 
 
 def _dnsbl_lookup(raw_ip, label, zone):
@@ -1690,7 +1892,7 @@ def _smtp_open(family_flag):
 
 def run_ip_quality_tests(public_ip=None, network_env=None):
     """Probe a single public address and keep that address out of the report."""
-    raw_ip = _detect_public_ip() if public_ip is None else public_ip
+    raw_ip = _detect_public_ip() if public_ip is None else _canonical_ip(public_ip)
     ip_family = ("IPv6" if ":" in raw_ip else "IPv4") if raw_ip else None
     family_flag = {"IPv4": "-4", "IPv6": "-6"}.get(ip_family)
     meta = {"asn": "Unknown", "org": "Unknown", "location": "Unknown", "hosting": "Unknown",
@@ -1712,7 +1914,7 @@ def run_ip_quality_tests(public_ip=None, network_env=None):
     def decoded(body, ip_key="ip"):
         try:
             data = _mapping(json.loads(body))
-        except ValueError:
+        except (ValueError, RecursionError):
             return {}
         return data if ip_key not in data or _canonical_ip(data[ip_key]) == raw_ip else {}
 
@@ -1726,10 +1928,12 @@ def run_ip_quality_tests(public_ip=None, network_env=None):
         "ping0": "https://ping0.cc/geo/jsonp/check",
         "proxycheck": f"https://proxycheck.io/v2/{raw_ip}?vpn=1&asn=1&risk=1",
         "scamalytics": f"https://scamalytics.com/ip/{raw_ip}",
-        "ip-api": f"http://ip-api.com/json/{raw_ip}?fields=status,countryCode,regionName,city,isp,org,as,hosting,proxy,mobile",
     }
+    # The free endpoint is HTTP-only. Keep raw addresses off cleartext links by default.
+    if os.getenv("DQ_ALLOW_HTTP_IP_API") == "1":
+        urls["ip-api"] = f"http://ip-api.com/json/{raw_ip}?fields=status,countryCode,regionName,city,isp,org,as,hosting,proxy,mobile"
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=26) as pool:
         probes = [pool.submit(_platform_probe, name, url, family_flag) for name, url in UNLOCK_PROBES]
         sources = {key: pool.submit(request, url) for key, url in urls.items()} if raw_ip else {}
         dns_tasks = [(label, pool.submit(_dnsbl_lookup, raw_ip, label, zone))
@@ -1833,14 +2037,20 @@ def run_ip_quality_tests(public_ip=None, network_env=None):
         comp_risk = round(sum(row["score"] * row["weight"] for row in risk_sources)
                           / sum(row["weight"] for row in risk_sources), 1)
     comp_tier = "low" if comp_risk <= 25 else "mid" if comp_risk <= 55 else "high"
-    denied = sum(p["state"] == "denied" for p in probes)
-    restricted = sum(p["state"] == "restricted" for p in probes)
-    denial_pct = round((denied + 0.5 * restricted) * 100.0 / max(1, len(probes)), 1)
+    fallback = str(ipinfo.get("country") or reference_country).upper()
+    for probe in probes:
+        if not probe["region"] and probe["service"] in ("Reddit", "Spotify", "Quora", "Claude", "Gemini", "Max", "DAZN", "Twitch") and re.fullmatch("[A-Z]{2}", fallback):
+            probe["region"] = fallback
+            probe["region_source"] = "ip"
+            if probe["service"] == "Claude" and fallback in ("CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU"):
+                probe.update(state="denied", ok=False, detail="Blocked")
+    scores = unlock_score(probes)
+    denial_pct = round(100 - scores["unlock_pct"], 1)
     risk = "low" if denial_pct < 15 else "mid" if denial_pct <= 40 else "high"
     return {
         **(network_env if network_env is not None else detect_network_environment(raw_ip, ip_family)),
         "meta": meta, "ip_family": ip_family, "type_consensus": "mixed" if len(votes) > 1 else next(iter(votes), "unknown"),
-        "probes": probes, "denied_count": denied, "restricted_count": restricted, "total_probes": len(probes),
+        "probes": probes, **scores, "total_probes": len(probes),
         "denial_pct": denial_pct, "risk": risk, "port25_open": p25_open,
         "composite_risk": comp_risk, "composite_tier": comp_tier,
         "risk_sources": [{key: row[key] for key in ("api", "raw", "score")} for row in risk_sources],
@@ -2304,13 +2514,161 @@ def _phase_summary_line(data, zh):
     return " · ".join(f"{label} {duration:.1f}s" for label, duration in groups if duration > 0)
 
 
-def _platform_display(probe):
+# The CLI is distributed as a single file. Share its public schema with the server.
+_JOB_FIELDS = "name r_bw_mbs r_iops r_p95_ms r_p99_ms w_bw_mbs w_iops w_p95_ms w_p99_ms w_bytes error"
+_REPORT_FIELDS = {
+    "root": ("version lang report_time elapsed_min phase_timings eta_accuracy selected plan topology geekbench "
+             "overselling disk_score lifetime ioping matrix production concurrency sustained network ip_quality metadata sample_preview"),
+    "phase_timings": "topo ioping matrix prod concurrency sustained_a sustained_b network ip_quality meta geekbench cleanup",
+    "eta_accuracy": "estimated_min actual_min delta_pct",
+    "selected": "ioping matrix prod concurrency sustained network ip_quality meta",
+    "plan": ("disk_total_gb disk_used_gb disk_avail_gb target_ratio_pct stress_file_gb stress_file_clamped "
+             "matrix_file_gb disk_used_pct high_usage_warning budget_total_min matrix_item_sec sustained_seq_sec "
+             "sustained_mix_sec stress_effective_gb probe_write_mbs probe_read_mbs ioengine direct buffered_mode est_total_min phase_b_size_gb"),
+    "topology": ("disks mounted_data_disks unmounted_disks hybrid_detected multi_disk_detected storage_layout "
+                 "effective_media has_ipv4 has_ipv6 nat_detected network_mode non_root virtualized masked_ip virt "
+                 "profile arch os loadavg cpu_model cpu_cores cpu_mhz mem swap mount_dev base_dev has_block_dev "
+                 "iostat_dev fs_type disk_model rotational scheduler read_ahead_kb write_cache sector trim_supported"),
+    "disks": "name dev size_gb media fstype model mounted",
+    "geekbench": "version single_core multi_core url",
+    "overselling": "score tier media d_bw d_4k d_lat d_drop",
+    "disk_score": "score grade s_seq s_4k s_lat s_conc s_sust s_meta",
+    "lifetime": "smart_available smart_power_on_hours smart_raw_status fs_created mount_count lifetime_writes",
+    "ioping": "direct_seek_direct direct_seek cached_read sync_write",
+    **dict.fromkeys(("matrix", "production", "concurrency", "seq_write", "rand_mixed"), _JOB_FIELDS),
+    "sustained": "seq_write rand_mixed timeline summary",
+    "timeline": "min is_seq r_s r_mb w_s w_mb w_await util",
+    "summary": "initial_w_mb steady_w_mb retention_pct slc_drop_detected",
+    "network": "hubs downloads",
+    "hubs": "hub loss min avg max",
+    "downloads": "name mbs mbps",
+    "ip_quality": ("has_ipv4 has_ipv6 nat_detected network_mode meta ip_family type_consensus probes denied_count "
+                   "restricted_count total_probes denial_pct risk port25_open composite_risk composite_tier "
+                   "risk_sources dnsbl_hits dnsbl_total dnsbl_checked dnsbl_skipped"),
+    "meta": "asn org location hosting native_type ping0_geo",
+    "probes": "service state detail ok code region region_source",
+    "risk_sources": "api raw score",
+    "metadata": "files create_fps stat_fps read_fps delete_fps",
+}
+_REPORT_LISTS = {"matrix": 32, "production": 32, "concurrency": 32, "disks": 16,
+                 "mounted_data_disks": 16, "unmounted_disks": 16, "timeline": 512,
+                 "hubs": 40, "downloads": 8, "probes": 14, "risk_sources": 20,
+                 "dnsbl_hits": 32, "dnsbl_skipped": 32}
+_V4 = r"(?:\d{1,3}\.){3}\d{1,3}"
+_IP_LITERAL = re.compile(
+    rf"(?:[\da-fA-F]{{0,4}}:){{2,8}}(?:{_V4}|[\da-fA-F]{{0,4}})(?:%[\w.-]+)?|{_V4}"
+)
+_PRIVATE = re.compile(
+    r"(?i)private key|ssh-(?:rsa|ed25519)|traceback|(?:host(?:name)?|user(?:name)?|password|token|secret|env)\s*[:=]"
+    r"|proxy\s*[:=]\s*(?:\w+://|\S+:\d+)|\b[A-Z_][A-Z_0-9]*=\S|/(?:home|users|root)/|://\S+@"
+)
+
+
+def mask_address(value):
+    text = str(value)
+    if re.fullmatch(r"(?:\d{1,3}\.){2}\*\.\*|(?:[\da-fA-F]{1,4}:){2}\*:\*", text):
+        return text
+    try:
+        addr = ipaddress.ip_address(text.split("%")[0])
+    except ValueError:
+        return "Unknown"
+    if addr.version == 4:
+        return ".".join(addr.exploded.split(".")[:2]) + ".*.*"
+    return ":".join(addr.exploded.split(":")[:2]) + ":*:*"
+
+
+def public_text(text):
+    if _PRIVATE.search(text):
+        return "[redacted]"
+
+    def redact(match):
+        value = match[0]
+        if text.startswith("*:*", match.end()) and value.count(":") == 2 and value.endswith(":"):
+            return value
+        if re.fullmatch(r"\d{1,2}:\d{2}:\d{2}", value):
+            return value  # clock time
+        return mask_address(value)
+
+    return _IP_LITERAL.sub(redact, text)
+
+
+def public_report(data):
+    def record(obj, section):
+        if not isinstance(obj, dict):
+            raise ValueError("Invalid report object")
+        out = {}
+        for key in _REPORT_FIELDS[section].split():
+            if key not in obj:
+                continue
+            value = obj[key]
+            if value is None:
+                out[key] = None
+                continue
+            if section not in ("phase_timings", "selected") and key in _REPORT_LISTS:
+                if not isinstance(value, list) or len(value) > _REPORT_LISTS[key]:
+                    raise ValueError("Invalid report list")
+                if key.startswith("dnsbl_"):
+                    if not all(isinstance(item, str) for item in value):
+                        raise ValueError("Invalid DNSBL")
+                    value = [public_text(item[:80]) for item in value]
+                else:
+                    value = [record(item, "disks" if key.endswith("disks") else key) for item in value]
+            elif section not in ("phase_timings", "selected") and key in _REPORT_FIELDS:
+                value = record(value, key)
+            elif isinstance(value, str):
+                if len(value) > 512:
+                    raise ValueError("Long report field")
+                value = public_text(_xml_text(value))
+                if section == "disks" and key == "name" and not re.fullmatch(r"[a-zA-Z0-9._-]+", value):
+                    value = "virtual"
+                if key == "url" and not re.fullmatch(r"https://browser\.geekbench\.com/v[56]/cpu/\d+", value):
+                    continue
+                if key in ("mount_dev", "base_dev", "dev") and not re.fullmatch(r"/dev/[\w.-]+|overlay|virtual", value):
+                    value = "virtual"
+            elif key in ("ip_family", "location", "native_type", "hosting", "network_mode", "profile",
+                         "media", "type_consensus", "virt", "arch", "lang", "region", "service", "state"):
+                raise ValueError("Invalid text field")
+            elif not isinstance(value, (int, float)) or not math.isfinite(value) or abs(value) > 1e24:
+                raise ValueError("Invalid report scalar")
+            out[key] = value
+        return out
+
+    result = record(data, "root")
+    if not isinstance(result.get("topology"), dict):
+        raise ValueError("Missing topology")
+    result["topology"]["masked_ip"] = mask_address(data["topology"].get("masked_ip"))
+    ipq = result.get("ip_quality") or {}
+    probes = ipq.get("probes") or []
+    if probes:
+        names = set()
+        for probe in probes:
+            name = probe.get("service")
+            if not isinstance(name, str) or not name or name in names or len(name) > 40:
+                raise ValueError("Invalid service")
+            names.add(name)
+            if (probe["state"] not in ("pass", "restricted", "denied") if "state" in probe
+                    else not isinstance(probe.get("ok"), bool)):
+                raise ValueError("Invalid probe state")
+        ipq.update(unlock_score(probes), total_probes=len(probes))
+        ipq["denial_pct"] = round(100 - ipq["unlock_pct"], 1)
+        ipq["risk"] = "low" if ipq["denial_pct"] < 15 else "mid" if ipq["denial_pct"] <= 40 else "high"
+    return result
+
+
+def _platform_state(probe):
     state = probe.get("state")
     if state not in ("pass", "restricted", "denied"):
         ok = probe.get("ok")
         state = "pass" if ok is True else "denied" if ok is False else "unknown"
+    return state
+
+
+def _platform_display(probe):
+    state = _platform_state(probe)
     mark = {"pass": "✔", "restricted": "◐", "denied": "✘", "unknown": "—"}[state]
     label = f"{mark} {_shown(probe.get('service'))}"
+    if probe.get("region"):
+        label += f" [{probe['region']}]"
     if state in ("restricted", "denied"):
         detail = probe.get("detail")
         if not detail and probe.get("code") is not None:
@@ -2593,6 +2951,10 @@ def build_sections(data, lang=None, site_url=None):
             tally += f" · ◐ {ipq['restricted_count']}"
         sec_netip += ["", f"{C_YEL}{L['grp_ip_plat']}{C_RST}",
                       kv("k_deny", f" {_fmt(ipq.get('denial_pct'), 1, '%')} ({tally}) {L.get(f'risk_{risk}', risk)} ", risk_colors.get(risk, C_BG_YEL))]
+        records = _rows(ipq.get("probes"))
+        if records:
+            score = unlock_score(records)["unlock_score_display"]
+            sec_netip.append(("  解锁评分: " if zh else "  Unlock score: ") + C_CYN + score + C_RST)
         probes = []
         colors = {"pass": C_GRN, "restricted": C_YEL, "denied": C_RED, "unknown": C_RST}
         for pr in _rows(ipq.get("probes")):
@@ -2619,6 +2981,8 @@ def build_sections(data, lang=None, site_url=None):
         sec_meta.append(kv("k_res", skip))
 
     footer = ["=" * max_cols]
+    if ipq:
+        footer.append("IPQuality · https://github.com/xykt/IPQuality")
     if data.get("report_url"):
         footer.append(kv("k_url", f"{C_U}{data['report_url']}"))
     sections = {}
@@ -3043,8 +3407,11 @@ def _card_connectivity(svg, x, y, hubs, downloads, ipq, zh, hub_step):
     if probes:
         svg.text(x + 20, y, "平台可达性" if zh else "PLATFORM REACHABILITY", 260, 17.5, _CARD_MUTED, 700)
         colors = {"pass": "#6ee7a1", "restricted": _CARD_AMBER, "denied": "#fb7185", "unknown": _CARD_MUTED}
-        for i, (service, _) in enumerate(UNLOCK_PROBES):
-            state, label = _platform_display(probes.get(service, {"service": service}))
+        score = unlock_score(list(probes.values()))["unlock_score_display"]
+        svg.text(x + 290, y, ("解锁评分: " if zh else "Unlock: ") + score, 238, 18, _CARD_CYAN, 700)
+        for i, probe in enumerate(probes.values()):
+            state, label = _platform_display(probe)
+            label = label.split(" (")[0]
             svg.pill(x + 18 + (i % 2) * 258, y + 12 + (i // 2) * 42, 248, label, colors[state], 17.5, 34)
     if not hubs and not downloads and not probes:
         svg.text(x + 20, y, "未测 / 未包含" if zh else "Skipped / Not Included", 482, 19)
@@ -3078,12 +3445,12 @@ def render_visual_card_svg(data, lang=None, site_url=None):
     meta_stack = meta_h + 16 if meta_h else 0
     fio_h = max(112, 90 + 35 * len(rows))
     net_h = (110 + 35 * len(hubs) + (14 if hubs else 0) + (78 if downloads else 0)
-             + (216 if _rows(ipq.get("probes")) else 0))
+             + (42 * ((len(_rows(ipq.get("probes"))) + 1) // 2) + 10))
     perf_h = max(fio_h + meta_stack, net_h)
     hub_step = 35 + min(6, (perf_h - net_h) / max(1, len(hubs)))
     meta_y = perf_y + perf_h - meta_h
     foot_y = perf_y + perf_h + 16
-    height = foot_y + (94 if data.get("report_url") else 66)
+    height = foot_y + (94 if data.get("report_url") else 66) + (28 if ipq else 0)
     svg = _VisualSVG()
     svg.parts.extend([
         f'<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="{height}" viewBox="0 0 1200 {height}" role="img" aria-labelledby="card-title">',
@@ -3269,6 +3636,8 @@ def render_visual_card_svg(data, lang=None, site_url=None):
     svg.text(1168, foot_y + 34, f"bash <(curl -sL {s_url})", 740, 19, _CARD_INK, 650, "end")
     if data.get("report_url"):
         svg.text(32, foot_y + 66, data["report_url"], 1135, 18.5, _CARD_MUTED)
+    if ipq:
+        svg.text(32, height - 23, "IPQuality · https://github.com/xykt/IPQuality", 1120, 17, _CARD_MUTED)
     svg.parts.append("</g></svg>")
     return "\n".join(svg.parts)
 
@@ -3654,14 +4023,15 @@ def run_benchmark_cli(args):
     if args.upload_url:
         try:
             req = urllib.request.Request(
-                args.upload_url, data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
-                headers={"Content-Type": "application/json", "User-Agent": "DiskQuality-CLI/1.1.1"}, method="POST",
+                args.upload_url, data=json.dumps(public_report(data), ensure_ascii=False, allow_nan=False).encode("utf-8"),
+                headers={"Content-Type": "application/json", "User-Agent": "DiskQuality-CLI/1.1.2"}, method="POST",
             )
             with urllib.request.urlopen(req, timeout=20) as resp:
-                rj = json.loads(resp.read().decode("utf-8"))
-                if rj.get("url"): data["report_url"] = rj["url"]
+                rj = json.loads(resp.read(8192).decode("utf-8"))
+                if re.fullmatch(r"https?://[A-Za-z0-9.:-]+/r/[A-Za-z0-9_-]{6,32}", str(rj.get("url"))):
+                    data["report_url"] = rj["url"]
         except Exception as e:
-            print(f"{C_YEL}[WARN] Upload failed: {e}{C_RST}", flush=True)
+            print(f"{C_YEL}[WARN] Upload failed ({type(e).__name__}){C_RST}", flush=True)
 
     print("\n" + render_p2_ansi(data, lang=lang, site_url=args.site_url))
     if data.get("report_url"):
@@ -3669,6 +4039,12 @@ def run_benchmark_cli(args):
 
 
 def main():
+    if sys.argv[1:] == ["--media-worker"]:
+        options = json.load(sys.stdin)
+        if options["data"] is not None:
+            options["data"] = options["data"].encode()
+        print(json.dumps(_urllib_fetch(**options)))
+        return
     ap = argparse.ArgumentParser()
     ap.add_argument("--lang", default="zh", choices=["zh", "en"])
     ap.add_argument("--target")
@@ -3689,6 +4065,8 @@ def main():
     ap.add_argument("--site-url", default=DEFAULT_SITE_URL)
     ap.add_argument("--upload-url", default="")
     args = ap.parse_args()
+    if args.upload_url and not re.fullmatch(r"(?:https://[a-zA-Z0-9.-]+|http://(?:localhost|127\.0\.0\.1|\[::1\]))(?::[0-9]+)?/[^\s]*", args.upload_url):
+        ap.error("Upload requires HTTPS or loopback HTTP")
     if not math.isfinite(args.minutes) or args.minutes <= 0:
         ap.error("--minutes must be positive and finite")
     try:

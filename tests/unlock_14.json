@@ -1,0 +1,147 @@
+{
+  "unlock_points": 12.5,
+  "unlock_total": 14,
+  "unlock_score_display": "12.5/14",
+  "unlock_score_14": 12.5,
+  "unlock_pct": 89.3,
+  "passed_count": 11,
+  "restricted_count": 3,
+  "denied_count": 0,
+  "denial_pct": 10.7,
+  "total_probes": 14,
+  "risk": "low",
+  "probes": [
+    {
+      "service": "TikTok",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.341
+    },
+    {
+      "service": "Disney+",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.434
+    },
+    {
+      "service": "Netflix",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 1.65
+    },
+    {
+      "service": "YouTube",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.452
+    },
+    {
+      "service": "AmazonPV",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 1.374
+    },
+    {
+      "service": "Reddit",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.255,
+      "region_source": "ip"
+    },
+    {
+      "service": "ChatGPT",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.325
+    },
+    {
+      "service": "Spotify",
+      "state": "restricted",
+      "ok": false,
+      "code": 200,
+      "region": "DE",
+      "detail": "Limited",
+      "elapsed": 0.217,
+      "region_source": "ip"
+    },
+    {
+      "service": "Quora",
+      "state": "restricted",
+      "ok": false,
+      "code": 403,
+      "region": "DE",
+      "detail": "Challenge",
+      "elapsed": 0.099,
+      "region_source": "ip"
+    },
+    {
+      "service": "Claude",
+      "state": "pass",
+      "ok": true,
+      "code": 405,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.141
+    },
+    {
+      "service": "Gemini",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.244,
+      "region_source": "ip"
+    },
+    {
+      "service": "Max",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.287,
+      "region_source": "ip"
+    },
+    {
+      "service": "DAZN",
+      "state": "restricted",
+      "ok": false,
+      "code": 403,
+      "region": "DE",
+      "detail": "Limited",
+      "elapsed": 0.098,
+      "region_source": "ip"
+    },
+    {
+      "service": "Twitch",
+      "state": "pass",
+      "ok": true,
+      "code": 200,
+      "region": "DE",
+      "detail": "Unlocked",
+      "elapsed": 0.298
+    }
+  ]
+}

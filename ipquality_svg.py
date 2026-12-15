@@ -29,6 +29,8 @@ def spans(line):
                 yield part, fg, bg, bold, underline
         elif part.endswith("m"):
             for arg in part[2:-1].split(";"):
+                if arg and (not arg.isdigit() or len(arg) > 3):
+                    continue
                 code = int(arg or 0)
                 if code == 0:
                     fg, bg, bold, underline = INK, None, False, False
@@ -45,7 +47,7 @@ def spans(line):
 
 
 def render(report: str) -> str:
-    report = re.sub(r"[\x00-\x09\x0b-\x1a\x1c-\x1f\u200b\ufffe\uffff]", "", report)
+    report = re.sub(r"[\x00-\x09\x0b-\x1a\x1c-\x1f\ud800-\udfff\u200b\ufffe\uffff]", "", report)
     lines = report.strip("\n").split("\n")
     plain = [CSI.sub("", line) for line in lines]
     width = int(max(80, max(map(columns, plain))) * CELL + 2 * PAD)
