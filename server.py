@@ -3,12 +3,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 arimrs — Strictly GNU AGPLv3-only; no relicensing permitted.
 """
-DiskQuality v1.1.2 (2026.12.15) — Telemetry Studio & API Server (Bilingual zh/en)
-- Interactive dashboard, shareable infographic, and six-page paginated terminal report
+DiskQuality v1.2.0 (2026.12.17) — Telemetry Studio & API Server (Bilingual zh/en)
+- Interactive reports and on-demand PNG/SVG cards for all stored report generations
 - Hardened against Stored XSS, search-engine indexing, referrer leakage, and unmasked IP storage
 - Persistent report storage by default (DQ_TTL_SECONDS=0; optional TTL if > 0)
 """
 
+import argparse
+import hashlib
+import shutil
+import subprocess
+from collections import OrderedDict
+import base64
 import os
 import re
 import sys
@@ -35,7 +41,7 @@ from types import ModuleType
 from typing import NamedTuple
 from urllib.parse import parse_qs, quote
 
-VERSION = "v1.1.2 (2026.12.15)"
+VERSION = "v1.2.0 (2026.12.17)"
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DQ_DATA_DIR", os.path.join(APP_DIR, "data"))
 IP_DATA_DIR = os.path.join(DATA_DIR, "ip")
@@ -51,7 +57,9 @@ MAX_IP_BYTES = 512 * 1024
 MAX_BODY_BYTES = 256 * 1024
 TAIPEI_TZ = timezone(timedelta(hours=8))
 
-os.makedirs(IP_DATA_DIR, exist_ok=True)
+_RENDER_ONLY = __name__ == "__main__" and len(sys.argv) > 1
+if not _RENDER_ONLY:
+    os.makedirs(IP_DATA_DIR, exist_ok=True)
 sys.path.insert(0, APP_DIR)
 
 _RATE_LOCK = threading.Lock()
@@ -62,7 +70,9 @@ _RELOAD_LOCK = threading.Lock()
 _RELOAD_INTERVAL = 1.5
 _LAST_RELOAD_CHECK = float("-inf")
 _RUNTIME_FILES = tuple(Path(APP_DIR) / name for name in (
-    "disk_bench_core.py", "run.sh", "web/telemetry.css", "web/telemetry.js", "ipquality_svg.py",
+    "disk_bench_core.py", "run.sh", "web/telemetry.css", "web/telemetry.js",
+    "web/glass.html", "web/glass.css", "web/glass.js", "web/wenkai.woff2", "web/OFL.txt",
+    "glass_export.py", "web/fonts.conf", "web/diskquality-kai.ttf", "ipquality_svg.py",
 ))
 _CORE_MODULE = "_diskquality_runtime_core"
 _FAILED_MTIMES = None
@@ -75,6 +85,10 @@ class _Runtime(NamedTuple):
     run_sh: bytes
     css: str
     js: str
+    glass_body: str
+    glass_css: str
+    glass_js: str
+    glass: ModuleType
     mtimes: tuple
     reloaded_at: str
 
@@ -158,16 +172,28 @@ def reload_runtime(force=False):
             mtimes = tuple(path.stat().st_mtime_ns for path in _RUNTIME_FILES)
             if not force and _RUNTIME and mtimes in (_RUNTIME.mtimes, _FAILED_MTIMES):
                 return _RUNTIME
-            source, launcher, css, js, ip_source = (path.read_bytes() for path in _RUNTIME_FILES)
+            (source, launcher, css, js, body, glass_css, glass_js, font, license_text,
+             glass_source, _font_config, _png_font, ip_source) = (path.read_bytes() for path in _RUNTIME_FILES)
             if mtimes != tuple(path.stat().st_mtime_ns for path in _RUNTIME_FILES):
                 raise OSError("Runtime files changed while being read")
             site = SITE_URL.encode("utf-8")
             launcher = re.sub(rb"https://(?:your-domain\.example|test\.sakurado\.top)", lambda _: site, launcher)
             css, js = css.decode("utf-8"), js.decode("utf-8")
+            if not font.startswith(b"wOF2") or b"__WENKAI__" not in glass_css:
+                raise ValueError("Invalid report font or stylesheet")
+            glass_css = glass_css.replace(b"__WENKAI__", base64.b64encode(font))
+            glass_css = (b"/* " + license_text + b" */\n" + glass_css).decode("utf-8")
+            body, glass_js = body.decode("utf-8"), glass_js.decode("utf-8")
             same_core = _RUNTIME and mtimes[0] == _RUNTIME.mtimes[0] and source == _RUNTIME.core_py
             renderer = _reload_ip_renderer(ip_source)
             core = _RUNTIME.core if same_core else _reload_core(source)
-            _RUNTIME = _Runtime(core, renderer, source, launcher, css, js, mtimes, datetime.now(timezone.utc).isoformat())
+            glass = ModuleType("glass_export")
+            glass.__file__ = str(Path(APP_DIR) / "glass_export.py")
+            exec(compile(glass_source, glass.__file__, "exec"), glass.__dict__)
+            candidate = _Runtime(core, renderer, source, launcher, css, js, body, glass_css,
+                                 glass_js, glass, mtimes, datetime.now(timezone.utc).isoformat())
+            glass.render(candidate, {"topology": {}}, "overview")
+            _RUNTIME = candidate
             _FAILED_MTIMES = None
         except (Exception, SystemExit) as exc:
             print(f"DiskQuality runtime reload failed: {exc}", file=sys.stderr, flush=True)
@@ -410,14 +436,16 @@ def _janitor():
         cleanup_expired()
 
 
-if TTL_SECONDS > 0 or MAX_REPORTS > 0:
+if not _RENDER_ONLY and (TTL_SECONDS > 0 or MAX_REPORTS > 0):
     threading.Thread(target=_janitor, daemon=True).start()
 
 
 def load_valid_report(rid):
     try:
         raw, remaining = _read_report(rid)
-        return sanitize_report_payload(json.loads(raw, parse_constant=lambda _: None)), remaining
+        stored = json.loads(raw, parse_constant=lambda _: None)
+        clean = sanitize_report_payload(stored)
+        return clean, remaining
     except (OSError, ValueError, RecursionError):
         return None, 0
 
@@ -540,108 +568,94 @@ def render_home_html(runtime=None):
     }, runtime)
 
 
-def render_report_html(rid, data, rem_sec, runtime=None):
+def render_glass_html(data, runtime=None, *, public_cards=None):
+    """Render a self-contained snapshot from a DiskQuality report."""
     runtime = runtime or reload_runtime()
+    clean = sanitize_report_payload(data)
+    if not clean:
+        raise ValueError("Invalid DiskQuality report")
     core = runtime.core
-    # Reports rendered directly and old files on disk share the same privacy boundary as uploads.
-    topo = core._mapping(data.get("topology"))
-    data = sanitize_report_payload({**data, "topology": dict(topo)})
-    lang = core._report_lang(data, None)
-    data["report_url"] = f"{SITE_URL}/r/{rid}"
-    sections = core.build_sections(data, lang=lang, site_url=SITE_URL)
-    pages = core.REPORT_PAGES
-    artwork = "".join(
-        f'<template id="art-{key}">{core.render_ansi_to_svg_str(sections[key], title=label)}</template>'
-        for key, label in zip(pages, core.I18N[lang]["tabs"])
-    )
-    card = core.render_visual_card_svg(data, lang=lang, site_url=SITE_URL)
-    topo = data["topology"]
-    masked_ip = topo["masked_ip"]
-    platform = " · ".join(str(topo[key]) for key in ("profile", "virt", "arch") if topo.get(key))
-    version = data.get("version") or core.VERSION
-    sample = '<span class="pill cyan" data-label="sample"></span>' if data.get("sample_preview") is True else ""
-    mode_tabs = "".join(
-        f'<button class="chip" type="button" aria-controls="{target}"><span class="view-icon" aria-hidden="true">{icon}</span>'
-        f'<span data-label="{label}"></span></button>'
-        for target, icon, label in (("dashboard", "✦", "dash"), ("card-view", "▧", "card"), ("terminal-view", "⌘", "terminal"))
-    )
-    actions = "".join(
-        f'<button type="button" class="button{" primary" if key == "png" else ""}" data-action="{key}" data-label="{key}"></button>'
-        for key in ("text", "nodeseek", "markdown", "png", "svg", "json")
-    )
-    terminal_tabs = "".join('<button type="button" class="chip"></button>' for _ in pages)
-    body = f"""
-<div class="wrap">
-<header class="site-head report-head">
-  {_BRAND}
-  <div class="identity">
-    <span class="pill green mono">{core._svg_escape(masked_ip)}</span>
-    <span class="pill violet">{core._svg_escape(platform or "—")}</span>
-    <span class="pill mono">{core._svg_escape(version)}</span>
-    <span class="pill" id="retention"></span>{sample}
-  </div>{_LANGUAGE_PICKER}
-</header>
-<main>
-  <div class="studio-nav">
-    <nav class="views" id="mode-tabs" data-label-aria="views">{mode_tabs}</nav>
-    <div class="actions">{actions}</div>
-  </div>
-  <div class="dashboard" id="dashboard">
-    <section class="panel hardware" id="hardware"></section>
-    <section class="kpis" id="kpis"></section>
-    <section class="highlights" id="highlights"></section>
-    <div class="analytics">
-      <section class="panel">
-        <div class="section-head"><h2 data-label="radar"></h2></div>
-        <div class="chart-host radar-chart" id="radar"></div>
-      </section>
-      <section class="panel">
-        <div class="section-head"><h2 data-label="endurance"></h2></div>
-        <div class="chart-summary tags" id="endurance-summary"></div>
-        <div class="chart-host endurance-chart" id="endurance"></div>
-      </section>
-    </div>
-    <section class="panel">
-      <div class="section-head"><h2 data-label="fio"></h2></div>
-      <div class="fio-controls" id="fio-controls"></div><div id="fio-content"></div>
-    </section>
-    <section class="panel">
-      <div class="section-head"><h2 data-label="net"></h2></div><div class="net-layout" id="net-content"></div>
-    </section>
-    <section class="panel">
-      <div class="section-head"><h2 data-label="meta"></h2></div><div class="meta-layout" id="meta-content"></div>
-    </section>
-  </div>
-  <section class="panel art-panel" id="card-view" hidden><div class="viewport" id="card-art"></div></section>
-  <section class="panel art-panel" id="terminal-view" hidden>
-    <div class="terminal-nav">
-      <nav class="chips" id="terminal-tabs" data-label-aria="terminalTabs">{terminal_tabs}</nav>
-      <div>
-        <button type="button" class="button" id="terminal-prev" data-label-aria="prev">‹</button>
-        <span class="terminal-index mono" id="terminal-index"></span>
-        <button type="button" class="button" id="terminal-next" data-label-aria="next">›</button>
-      </div>
-    </div>
-    <div class="viewport terminal-art" id="terminal-art"></div>
-  </section>
-</main>
-<footer>{_REPO_LINK}<span data-label="keyboard"></span></footer>
-</div>
-<template id="art-card">{card}</template>{artwork}"""
-    plan = core._mapping(data.get("plan"))
-    sustained = core._mapping(core._module(data, "sustained"))
+    plan = core._mapping(clean.get("plan"))
+    sustained = core._mapping(core._module(clean, "sustained"))
     phases = [core._sequential(point, plan) for point in core._rows(sustained.get("timeline"))]
-    payload = {
-        "lang": lang, "data": data, "rid": rid, "pages": pages, "phases": phases,
-        "regions": {country: core.I18N["en"][region] for country, region in core._HUB_REGIONS.items()},
-        "ttl": max(1, (rem_sec + 59) // 60) if TTL_SECONDS > 0 else None,
-        "exports": {
-            "text": core.strip_ansi(sections["full"]),
-            "nodeseek": core.render_nodeseek_md(data, lang=lang, site_url=SITE_URL),
-            "markdown": core.render_standard_md(data, lang=lang, site_url=SITE_URL),
-        },
-    }
-    return _studio_html(lang, f"DiskQuality · {masked_ip}", body, payload, runtime, private=True)
+    assets = runtime._replace(css=runtime.glass_css, js=runtime.glass_js)
+    title = "DiskQuality · " + clean["topology"]["masked_ip"]
+    pictures = [{"key": key, "title": label, "svg": svg}
+                for key, label in runtime.glass.PAGES.items()
+                if (svg := runtime.glass.render(runtime, clean, key))]
+    payload = {"data": clean, "phases": phases, "pictures": pictures}
+    if _PNG_TOOL:
+        payload["pngCards"] = True
+    if public_cards:
+        # A trusted static export may point at a separate, public PNG gallery.
+        # This setting is never read from a submitted report.
+        if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/[\w-]+)*/?", public_cards):
+            raise ValueError("Invalid public card directory")
+        payload["publicCards"] = public_cards.rstrip("/")
+    return _studio_html("zh", title, runtime.glass_body, payload, assets, private=True)
+
+
+# Legacy image URLs remain embeddable images, with their original section scope.
+_IMAGE_SECTIONS = {
+    "card": ("overview",), "overview": ("overview", "device"), "disk": ("fio",),
+    "endurance": ("sustained",), "netip": ("network", "ip"), "meta": ("device",),
+}
+
+
+def _legacy_image(runtime, data, page):
+    keys = runtime.glass.PAGES if page == "full" else _IMAGE_SECTIONS[page]
+    images = [svg for key in keys if (svg := runtime.glass.render(runtime, data, key, legacy=page))]
+    if not images:
+        return runtime.glass.render(runtime, data, "overview")
+    if len(images) == 1:
+        return images[0]
+    height = 0
+    stack = []
+    for index, image in enumerate(images):
+        # Scope gradient, mask and illustration IDs across the nested SVGs.
+        image = re.sub(r'(\bid="|href="#|url\(#)([\w-]+)(?=["\)])',
+                       lambda m: f"{m[1]}p{index}-{m[2]}", image)
+        stack.append(image.replace("<svg ", f'<svg y="{height}" ', 1))
+        height += int(re.search(r'height="(\d+)"', image)[1]) + 16
+    height -= 16
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" '
+            f'viewBox="0 0 960 {height}"><defs></defs>' + "".join(stack) + "</svg>")
+
+
+# Keep PNG generation within the small native service's memory budget. Check the
+# source report on every request, including hits, so deletion and TTL still apply.
+_PNG_TOOL = shutil.which("rsvg-convert")
+_PNG_LOCK = threading.Lock()
+_PNG_CACHE = OrderedDict()
+_PNG_BYTES = 6 * 1024**2
+
+
+def _render_png(svg, runtime):
+    if not _PNG_TOOL:
+        raise OSError("rsvg-convert unavailable")
+    source = svg.replace('font-family="WenKai,', 'font-family="DiskQuality Kai,', 1).encode()
+    key = (runtime.mtimes, hashlib.sha256(source).digest())
+    with _PNG_LOCK:
+        if key in _PNG_CACHE:
+            _PNG_CACHE.move_to_end(key)
+            return _PNG_CACHE[key]
+        height = int(re.search(rb'height="(\d+)"', source)[1])
+        width = min(1152, int(math.sqrt(3_600_000 * 960 / height)), 15000 * 960 // height)
+        if width < 1:
+            raise ValueError("Invalid image dimensions")
+        env = dict(os.environ, FONTCONFIG_FILE=os.path.join(APP_DIR, "web", "fonts.conf"),
+                   RAYON_NUM_THREADS="1")
+        result = subprocess.run([_PNG_TOOL, "--width", str(width)], input=source, capture_output=True,
+                                env=env, timeout=12, check=True)
+        png = result.stdout
+        if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("Invalid raster image")
+        if len(png) <= _PNG_BYTES:
+            _PNG_CACHE[key] = png
+            while len(_PNG_CACHE) > 48 or sum(map(len, _PNG_CACHE.values())) > _PNG_BYTES:
+                _PNG_CACHE.popitem(last=False)
+        return png
+
 
 
 def _missing_report_html():
@@ -690,12 +704,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         if ctype.startswith("text/html"):
+            font_policy = "font-src data:; " if b'id="dqr-studio"' in b else ""
             self.send_header(
                 "Content-Security-Policy",
-                f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+                f"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; {font_policy}img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             )
         elif ctype.startswith("image/svg+xml"):
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox")
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; font-src data:; frame-ancestors 'none'; sandbox")
         if extra_headers:
             for hk, hv in extra_headers.items():
                 self.send_header(hk, hv)
@@ -747,33 +762,37 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, svg, "image/svg+xml; charset=utf-8",
                               cache="no-store", extra_headers=priv_hdrs)
 
-        m_psvg = re.match(r"^/r/([A-Za-z0-9_-]{6,32})/(card|full|overview|disk|endurance|netip|meta)\.svg$", path)
-        if m_psvg:
-            rid, sec_key = m_psvg.group(1), m_psvg.group(2)
-            d, rem = load_valid_report(rid)
-            if not d: return self._send(410, _missing_report_text(), "text/plain; charset=utf-8", extra_headers=priv_hdrs)
-            d["report_url"] = f"{SITE_URL}/r/{rid}"
-            if sec_key == "card":
-                svg = core.render_visual_card_svg(d, lang=d.get("lang", "zh"), site_url=SITE_URL)
-            else:
-                secs = core.build_sections(d, lang=d.get("lang", "zh"), site_url=SITE_URL)
-                svg = core.render_ansi_to_svg_str(secs[sec_key])
-            return self._send(200, svg, "image/svg+xml; charset=utf-8", cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
+        picture = re.fullmatch(r"/r/([A-Za-z0-9_-]{6,32})/glass-([a-z]+)\.(svg|png)", path)
+        legacy = re.fullmatch(r"/r/([A-Za-z0-9_-]{6,32})(?:/(card|full|overview|disk|endurance|netip|meta))?\.svg", path)
+        if (picture and picture[2] in runtime.glass.PAGES) or legacy:
+            data, _ = load_valid_report((picture or legacy)[1])
+            if not data:
+                return self._send(410, _missing_report_text(), "text/plain; charset=utf-8", extra_headers=priv_hdrs)
+            svg = (runtime.glass.render(runtime, data, picture[2]) if picture else
+                   _legacy_image(runtime, data, legacy[2] or "full"))
+            if not svg:
+                return self._send(404, "Section unavailable", "text/plain", extra_headers=priv_hdrs)
+            if legacy and legacy[2] != "card":
+                # Keep the original section's readable text accessible to SVG clients.
+                original = core.build_sections({**data, "report_url": f"{SITE_URL}/r/{legacy[1]}"})
+                text = core.strip_ansi(original[legacy[2] or "full"])
+                svg = svg.replace("<defs>", "<desc>" + html.escape(text) + "</desc><defs>", 1)
+            if picture and picture[3] == "png":
+                try:
+                    png = _render_png(svg, runtime)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                    print(f"PNG export failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+                    return self._send(503, "Image renderer unavailable", "text/plain", extra_headers=priv_hdrs)
+                return self._send(200, png, "image/png", extra_headers=priv_hdrs)
+            return self._send(200, runtime.glass.with_font(svg, runtime.glass_css),
+                              "image/svg+xml; charset=utf-8", extra_headers=priv_hdrs)
 
-        m_svg = re.match(r"^/r/([A-Za-z0-9_-]{6,32})\.svg$", path)
-        if m_svg:
-            rid = m_svg.group(1)
-            d, rem = load_valid_report(rid)
-            if not d: return self._send(410, _missing_report_text(), "text/plain; charset=utf-8", extra_headers=priv_hdrs)
-            d["report_url"] = f"{SITE_URL}/r/{rid}"
-            return self._send(200, core.render_ansi_to_svg_str(core.render_p2_ansi(d, site_url=SITE_URL)), "image/svg+xml; charset=utf-8", cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
-
-        m_r = re.match(r"^/r/([A-Za-z0-9_-]{6,32})$", path)
+        m_r = re.fullmatch(r"/r/([A-Za-z0-9_-]{6,32})/?", path)
         if m_r:
             rid = m_r.group(1)
-            d, rem = load_valid_report(rid)
+            d, _ = load_valid_report(rid)
             if not d: return self._send(410, _missing_report_html(), extra_headers=priv_hdrs)
-            return self._send(200, render_report_html(rid, d, rem, runtime), cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
+            return self._send(200, render_glass_html(d, runtime), cache="no-store, no-cache, must-revalidate", extra_headers=priv_hdrs)
         return self._send(404, "Not Found", "text/plain")
 
     def do_POST(self):
@@ -807,8 +826,7 @@ class Handler(BaseHTTPRequestHandler):
                 raw = json.dumps(data, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
                 if len(raw) > limit:
                     return self._send(413, "Report too large", "text/plain")
-                runtime.core.render_visual_card_svg(data)
-                runtime.core.build_sections(data)
+                render_glass_html(data, runtime)
         except (ValueError, RecursionError, TypeError, AttributeError, ArithmeticError, LookupError, OSError):
             return self._send(400, "Invalid report", "text/plain")
         try:
@@ -846,6 +864,21 @@ class ReportServer(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="DiskQuality report server")
+    parser.add_argument("--render-report", metavar="JSON", help="Write a standalone HTML report to stdout and exit")
+    parser.add_argument("--public-card-base", metavar="HTTPS_URL", help="Directory of public PNGs for this snapshot")
+    args = parser.parse_args()
+    if args.public_card_base and not args.render_report:
+        parser.error("--public-card-base requires --render-report")
+    if args.render_report:
+        try:
+            document = json.loads(Path(args.render_report).read_text(encoding="utf-8-sig"))
+            page = render_glass_html(document.get("data", document) if isinstance(document, dict) else document,
+                                     public_cards=args.public_card_base)
+        except (OSError, ValueError, RecursionError, TypeError) as exc:
+            parser.error(str(exc))
+        sys.stdout.buffer.write(page.encode("utf-8"))
+        sys.exit(0)
     _install_reload_signal()
     cleanup_expired()
     ReportServer((HOST, PORT), Handler).serve_forever()

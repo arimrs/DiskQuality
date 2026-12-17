@@ -3,6 +3,7 @@ import http.client
 import json
 import os
 import re
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -80,6 +81,130 @@ class Unlock(unittest.TestCase):
                 self.assertIn(f"{n}.0/{n}", result)
                 for row in rows:
                     self.assertIn(row["service"], result)
+
+
+class Measurement(unittest.TestCase):
+    def test_iostat_tail(self):
+        source = "Device r/s rMB/s w/s wMB/s w_await %util\n"
+        for rate in [500] * 12 + [400] * 24 + [1.53]:
+            source += f"sda 0 0 100 {rate} 4 100\n"
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "stat.log"
+            path.write_text(source)
+            rows = core.parse_iostat_minutes(path, "sda", 3, duration=180)
+            self.assertEqual([x["w_mb"] for x in rows], [500, 400, 400])
+            self.assertEqual(core._endurance_summary(rows)["retention_pct"], 80)
+            partial = core.parse_iostat_minutes(path, "sda", 4, duration=185)
+            self.assertEqual(partial[-1]["sample_seconds"], 5)
+            self.assertEqual(core._endurance_summary(rows), core._endurance_summary(partial))
+
+    def test_legacy_iostat_and_weighted_latency(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "stat.log"
+            path.write_text("Device: w/s wkB/s await %util\nvda1 1 1024 20 20\nvda1 9 3072 10 40\n")
+            rows = core.parse_iostat_minutes(path, "vda", 0, "/dev/vda1", 10)
+            self.assertEqual(rows[0]["w_mb"], 2)
+            self.assertEqual(rows[0]["w_await"], 11)
+            self.assertFalse(rows[0]["is_seq"])
+
+    def test_diskstats_crossing_cutoff(self):
+        samples = [(0, 58, (0, 0, 58, 2048 * 58, 116, 0)),
+                   (58, 63, (0, 0, 5, 2048 * 5, 10, 0))]
+        rows = core._diskstats_minutes(samples, True, 60)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["w_mb"], 1)
+        self.assertEqual(rows[0]["w_await"], 2)
+        self.assertIsNone(core._endurance_summary(rows)["retention_pct"])
+        short = core._diskstats_minutes(samples, True, 8)
+        self.assertEqual(short[0]["sample_seconds"], 8)
+        self.assertIsNone(core._endurance_summary(short)["steady_w_mb"])
+        mixed = dict(rows[0], is_seq=False, w_mb=999)
+        self.assertIsNone(core._endurance_summary([*rows, mixed])["retention_pct"])
+        self.assertEqual(core._endurance_summary([*rows, dict(rows[0], w_mb=0)])["retention_pct"], 0)
+
+    def test_fio_units_and_missing_percentiles(self):
+        stats = {"read": {"bw_bytes": 1048576, "iops": 1, "clat_ns": {"percentile": {"95.000000": 500000}}},
+                 "write": {"bw": 2048, "io_kbytes": 7, "iops": 2, "clat_us": {"percentile": {"99": 1500}}}}
+        with patch.object(core.shutil, "which", return_value="/usr/bin/fio"), \
+             patch.object(core, "run_cmd", return_value=(0, json.dumps({"jobs": [stats]}), "")):
+            row = core.run_fio_job("test", "unused", 1, "rw", "1M", 1, 1, 5)
+        self.assertEqual((row["r_bw_mbs"], row["w_bw_mbs"], row["w_bytes"]), (1, 2, 7168))
+        self.assertEqual((row["r_p95_ms"], row["w_p99_ms"]), (0.5, 1.5))
+        self.assertNotIn("r_p99_ms", row)
+        self.assertNotIn("w_p95_ms", row)
+
+    def test_average_latency(self):
+        for unit in ["3000 us", "3000 µs", "3 ms", "0.003 s"]:
+            value = {"direct_seek": f"1 us / {unit} / 20 ms / 1 ms"}
+            self.assertEqual(core._seek_average_ms(value), 3)
+            score = core.calc_disk_score({}, value, [{"name": "SEQ1M_R_Q32", "r_bw_mbs": 500}],
+                                         None, None, None, None)
+            self.assertEqual(score["s_lat"], "50")
+        self.assertIsNone(core._seek_average_ms({"direct_seek": "N/A"}))
+
+    @unittest.skipUnless(os.name == "posix", "Requires native Bash and Python 3")
+    def test_bad_arguments_stop_before_benchmark(self):
+        for args in [["--minutes"], ["-m", "nan"], ["-m", "0"], ["-d", "--yes"],
+                     ["--gb", "skpi"], ["--lang", "bad"], ["--unknown"], ["-p", "bad"]]:
+            with self.subTest(args=args):
+                result = subprocess.run(["bash", "run.sh", *args], capture_output=True, timeout=5,
+                                        cwd=Path(__file__).parent, env={**os.environ, "TMPDIR": "/nonexistent"})
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"See --help", result.stderr)
+
+
+class GlassReport(unittest.TestCase):
+    def test_self_contained_snapshot(self):
+        source = {
+            "lang": "en", "disk_score": None,
+            "topology": {"masked_ip": "192.0.2.31", "hostname": "privatehost",
+                         "cpu_model": "</script><script>window.bad=1</script>"},
+            "selected": {"network": False},
+            "plan": {"sustained_seq_sec": 60},
+            "sustained": {"timeline": [{"min": 1, "w_mb": 0}, {"min": 2, "w_mb": 180.5}]},
+        }
+        page = server.render_glass_html(source)
+        self.assertIn('<html lang="zh-CN">', page)
+        self.assertIn('id="dqr-studio"', page)
+        for choice in ["text", "nodeseek", "markdown"]:
+            self.assertIn(f'data-format="{choice}"', page)
+        self.assertIn('data:font/woff2;base64,', page)
+        for value in ("privatehost", "192.0.2.31", "<script>window.bad", "report.json", "fetch(", "setInterval("):
+            self.assertNotIn(value, page)
+        raw = page.split('<script id="payload" type="application/json">')[1].split('</script>')[0]
+        payload = json.loads(raw)
+        self.assertEqual(payload["data"]["topology"]["masked_ip"], "192.0.*.*")
+        self.assertIsNone(payload["data"]["disk_score"])
+        self.assertEqual(payload["phases"], [True, False])
+        self.assertEqual(payload["data"]["sustained"]["timeline"][0]["w_mb"], 0)
+
+    def test_invalid_input(self):
+        for invalid in [{}, {"topology": None}, {"topology": {}, "elapsed_min": float("nan")}]:
+            with self.assertRaises(ValueError):
+                server.render_glass_html(invalid)
+
+    def test_public_png_location_is_operator_only(self):
+        source = {"topology": {}, "publicCards": "https://ignored.example"}
+        page = server.render_glass_html(source, public_cards="https://cards.example/report1/")
+        raw = page.split('<script id="payload" type="application/json">')[1].split('</script>')[0]
+        self.assertEqual(json.loads(raw)["publicCards"], "https://cards.example/report1")
+        self.assertNotIn("ignored.example", page)
+        with self.assertRaises(ValueError):
+            server.render_glass_html(source, public_cards="https://cards.example/)bad")
+
+    def test_pictures_are_sanitized_and_selected(self):
+        source = {"topology": {"masked_ip": "192.0.2.31", "cpu_model": "A</text><script>B"},
+                  "network": {"hubs": [{"hub": "SKIPPED"}]}, "selected": {"network": False},
+                  "sustained": {"timeline": [{"min": 1, "w_mb": 0.0, "sample_seconds": 25}]}}
+        page = server.render_glass_html(source)
+        raw = page.split('<script id="payload" type="application/json">')[1].split('</script>')[0]
+        pictures = {item["key"]: item["svg"] for item in json.loads(raw)["pictures"]}
+        self.assertEqual(set(pictures), {"overview", "device", "sustained"})
+        self.assertIn("25s", pictures["sustained"])
+        for svg in pictures.values():
+            self.assertNotIn("192.0.2.31", svg)
+            self.assertNotIn("SKIPPED", svg)
+            self.assertFalse(ET.fromstring(svg).findall(".//{*}script"))
 
 
 class LocalAPI(unittest.TestCase):
@@ -178,6 +303,60 @@ class LocalAPI(unittest.TestCase):
             if text != stored:
                 self.assertNotIn("<script>alert", text)
         self.assertEqual(server._mask_ip_str("192.0.2.34"), "192.0.*.*")
+
+    def test_legacy_and_new_records_render_on_read(self):
+        raw = json.dumps({"topology": {}, "lang": "en", "_report_ui": "client-value"})
+        old = self.root / "oldrecord.json"
+        old.write_text(raw, encoding="utf-8")
+        for path in ("/api/v1/record", "/api/upload"):
+            rid = json.loads(self.request(path, 200, raw))["id"]
+            stored = json.loads((self.root / (rid + ".json")).read_text(encoding="utf-8"))
+            self.assertNotIn("_report_ui", stored)
+            self.assertIn('id="dqr-studio"', self.request("/r/" + rid, 200))
+            self.assertIn("<svg", self.request("/r/" + rid + "/card.svg", 200))
+        page = self.request("/r/oldrecord", 200)
+        self.assertNotIn('id="dashboard"', page)
+        self.assertIn('id="dqr-studio"', page)
+        for suffix in (".svg", "/card.svg", "/full.svg", "/overview.svg", "/disk.svg",
+                       "/endurance.svg", "/meta.svg", "/netip.svg"):
+            svg = self.request("/r/oldrecord" + suffix, 200)
+            self.assertIn("WenKai", svg)
+            self.assertIn("性能概览", svg)
+        self.assertEqual(old.read_text(encoding="utf-8"), raw)
+
+    def test_forum_pictures(self):
+        payload = {"topology": {"cpu_model": "CPU"}, "matrix": [{"name": "SEQ1M_R_Q32", "r_iops": 42}]}
+        rid = json.loads(self.request("/api/v1/record", 200, json.dumps(payload)))["id"]
+        for section in ("overview", "fio", "device"):
+            svg = self.request(f"/r/{rid}/glass-{section}.svg", 200)
+            self.assertIn("data:font/woff2;base64,", svg)
+            self.assertIn("DiskQuality", svg)
+        self.request(f"/r/{rid}/glass-network.svg", 404)
+        self.request("/r/missing-report/glass-overview.svg", 410)
+
+    @unittest.skipUnless(server._PNG_TOOL, "Requires rsvg-convert")
+    def test_png_is_anonymous_and_tracks_source(self):
+        path = self.root / "olderreport.json"
+        url = "/r/olderreport/glass-overview.png"
+        def read_png(status):
+            conn = http.client.HTTPConnection(*self.http.server_address, timeout=15)
+            try:
+                conn.request("GET", url, headers={"Referer": "https://www.nodeseek.com/"})
+                response = conn.getresponse()
+                self.assertEqual(response.status, status)
+                if status == 200:
+                    self.assertEqual(response.getheader("Content-Type"), "image/png")
+                return response.read()
+            finally:
+                conn.close()
+        path.write_text('{"topology":{}}')
+        first = read_png(200)
+        self.assertTrue(first.startswith(b"\x89PNG"))
+        self.assertEqual(first, read_png(200))
+        path.write_text('{"topology":{}, "disk_score":{"score":76}}')
+        self.assertNotEqual(first, read_png(200))
+        path.unlink()
+        read_png(410)
 
     def test_ip(self):
         raw = b'\x1b[32mIP 192.0.2.43 2001:db8::987\x1b[0m\nProxy: No\n<script>alert(2)</script>'

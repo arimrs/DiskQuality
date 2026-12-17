@@ -1,5 +1,12 @@
 # Changelog / 更新日志
 
+## v1.2.0 (2026.12.17)
+
+- Render all report and legacy SVG URLs from their original records. No stored results are rewritten.
+- Add a Chinese glass dashboard, offline HTML, visual exports and NodeSeek/Markdown image cards.
+- Serve PNG cards through native rsvg-convert with bounded caching, plus a standalone SVG fallback.
+- Fix partial endurance windows, fio latency and bandwidth parsing, failed jobs and invalid launcher options.
+
 ## v1.1.0 (2026.12.13)
 
 ### English

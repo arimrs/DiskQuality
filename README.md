@@ -10,7 +10,7 @@
   <kbd>EN/ZH Bilingual</kbd>
 </p>
 
-An ultra-lightweight, bilingual (**English / 简体中文**), purely objective Linux benchmark suite built for **PT seedboxes, storage VPS, backup servers, VDS, and bare-metal dedicated servers**, paired with a three-mode web report.
+An ultra-lightweight, bilingual (**English / 简体中文**), purely objective Linux benchmark suite built for **PT seedboxes, storage VPS, backup servers, VDS, and bare-metal dedicated servers**, paired with a self-contained web report.
 
 - **10-minute adaptive disk budget** — Endurance targets up to 50% of disk capacity, bounded by available space and measured write speed. The run aborts below 1.5 GiB free, or above 90% usage with less than 10 GiB free. Above 65% usage with at least 5 GiB free, the endurance file is capped at 35% of available space.
 - **Hybrid (SSD+HDD) and storage inventory** — Detects SSD, NVMe, HDD, mixed-media hosts, cache tiers, writable data volumes, and unmounted disks. The default keeps the current writable target. With root privileges, the prompt can temporarily mount an existing filesystem and unmounts it during cleanup, including on Ctrl+C and SIGTERM.
@@ -19,7 +19,7 @@ An ultra-lightweight, bilingual (**English / 简体中文**), purely objective L
 - **Quantifiable Scores & Pure Objective Data**: Computes an objective **Disk Composite Score (`0–100`, Grade `S+`–`D`)**, a Dedicated-baseline **Overselling Index (`0–100`, lower is better)**, and a **Multi-API Composite IP Risk Score (`0–100`, transparent per-API breakdown)** — zero subjective tuning fluff.
 - **NAT and IPv6 support** — Reports identify public IPv4, dual stack, IPv6-only, and NAT with a shared exit IP. IP quality probes lock to one address family and distinguish allowed, restricted, and denied access. TCP RTT excludes DNS lookup time.
 - **Interactive modules and isolated cleanup** — Choose four test groups and Geekbench 6, 5, or skip. Each run uses its own temporary workspace. Missing utilities can be installed where privileges permit, or the run can continue with the built-in Python fallbacks.
-- **Three-Mode Telemetry Studio** — Explore an interactive dashboard, share a standalone vector infographic, or read a six-page terminal SVG. Switch views with `V`, turn terminal pages with `←` / `→`, or jump with `1`–`6`. Reports are persistent by default (`DQ_TTL_SECONDS=0`, with optional TTL) and support Copy Text, Copy NodeSeek, Copy Markdown, 2× PNG, SVG, and sanitized JSON.
+- **Web report** — New and historical links open a Chinese report with full and compact views. Export the interactive HTML for offline reading, download each visual card as PNG, or copy plain text. NodeSeek embeds PNG cards when the server has rsvg-convert on its PATH, with SVG as a fallback. Markdown stacks the same images. Readers need access to the report server. Offline copies use tables for Markdown and NodeSeek. Existing HTML and SVG URLs render from stored JSON on read without a data migration. Reports persist by default (`DQ_TTL_SECONDS=0`). Keep `glass_export.py` and the complete `web/` directory alongside `server.py`. Render a local copy with `python3 server.py --render-report report.json > report.html`. For a private snapshot with a separate public gallery, use `--public-card-base https://example.org/cards` with `--render-report`. Place the exported PNGs there as `overview.png`, `fio.png`, `sustained.png`, `device.png`, `network.png` and `ip.png` for the available sections. The option only links existing files.
 - **Interactive Command Builder** — Pick the report language, time budget, server profile, Geekbench mode, and auto-yes on the bilingual landing page, then copy the command.
 
 ---
@@ -74,7 +74,7 @@ Optional CLI flags:
    - `PT_HASH_256K_16T` (256KB sequential read, 16 threads, `QD=4`) — concurrent piece hashing
    - `BACKUP_64K_16T` (64KB 50/50 random R/W, 16 threads, `QD=4`) — parallel rsync / borg / restic streams
    - `BURST_4K_32T` (4KB 70/30 random R/W, 32 threads, `QD=1`) — high-concurrency small-file bursts
-7. **Adaptive endurance and per-minute device telemetry** — Sequential writes followed by random mixed I/O over a speed- and capacity-bounded working set. Five-second samples from `iostat` or `/proc/diskstats` summarize into per-minute throughput, IOPS, write latency, and utilization.
+7. **Adaptive endurance and per-minute device telemetry** — Sequential writes followed by random mixed I/O over a speed- and capacity-bounded working set. Five-second samples from `iostat` or `/proc/diskstats` summarize into per-minute throughput, IOPS, write latency, and utilization. Only full sequential minutes count toward retention. The report needs at least two such minutes to compare the initial and steady rates.
 8. **Global Connectivity & Bulk Download Throughput**: Regional TCP handshake RTT & loss across 8 unicast hubs (APAC: Tokyo, Singapore, Hong Kong; US: Los Angeles, New York; EU: Frankfurt, London, Amsterdam) + Cloudflare 50MB & CacheFly 100MB download throughput.
 9. **Multi-Source IP Quality, Composite Risk & Platform Reachability**:
    - **IP Identity & Native/Broadcast Check**: ASN, Org, Location, Datacenter/Residential & Native/Broadcast status, `ping0.cc` geo cross-check, SMTP Port 25 outbound check, and 3-zone DNSBL (`Spamhaus`, `Barracuda`, `SpamCop`).

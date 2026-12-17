@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 arimrs — Strictly GNU AGPLv3-only; no relicensing permitted.
 # ==============================================================================
-# DiskQuality v1.1.2 — Bilingual PT / Storage / Backup VPS Objective Benchmark
+# DiskQuality v1.2.0 — Bilingual PT / Storage / Backup VPS Objective Benchmark
 # ==============================================================================
 set -euo pipefail
 
@@ -11,8 +11,8 @@ if [[ ! "$SITE_URL" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]]; then
     echo "DQ_SITE_URL must be an HTTPS origin" >&2
     exit 1
 fi
-SCRIPT_VERSION="v1.1.2"
-SCRIPT_UPDATED="2026.12.15"
+SCRIPT_VERSION="v1.2.0"
+SCRIPT_UPDATED="2026.12.17"
 YELLOW='\033[1;33m'
 GREEN='\033[1;32m'
 CYAN='\033[1;36m'
@@ -29,7 +29,16 @@ AUTO_YES="0"
 LANG_CODE=""
 PROFILE_MODE="auto"
 GB_CLI=""
+usage_error() {
+    printf 'DiskQuality: %s. See --help.\n' "$1" >&2
+    exit 2
+}
+
 while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -m|--minutes|-d|--dir|-l|--lang|-p|--profile|-gb|--gb|--geekbench)
+            [[ -n "${2:-}" && "$2" != -* ]] || usage_error "Missing or invalid value for $1" ;;
+    esac
     case "$1" in
         -y|--yes) AUTO_YES="1"; shift ;;
         -m|--minutes) MINUTES="$2"; shift 2 ;;
@@ -54,14 +63,30 @@ Options:
 HELP
             exit 0
             ;;
-        *) shift ;;
+        *) usage_error "Unknown option $1" ;;
     esac
 done
+
+case "$LANG_CODE" in ""|zh|en) ;; *) usage_error "Invalid --lang" ;; esac
+case "$PROFILE_MODE" in auto|dedicated|vds|vps|container) ;; *) usage_error "Invalid --profile" ;; esac
+case "$GB_CLI" in
+    ""|1|gb6|GB6|2|gb5|GB5|3|n|N|skip|SKIP|0) ;;
+    *) usage_error "Invalid --geekbench" ;;
+esac
 
 if ! command -v python3 >/dev/null 2>&1; then
     echo "Python 3 is required / 需要 Python 3。" >&2
     exit 1
 fi
+
+python3 -c '
+import math, sys
+try:
+    minutes = float(sys.argv[1])
+except ValueError:
+    sys.exit(1)
+sys.exit(not (math.isfinite(minutes) and minutes > 0))
+' "$MINUTES" || usage_error "Invalid --minutes"
 
 RUN_TMP=$(python3 -c 'import tempfile; print(tempfile.mkdtemp(prefix="diskquality_", dir="/tmp"))')
 TMP_CORE="$RUN_TMP/core.py"
@@ -503,7 +528,7 @@ if [[ "$LANG_CODE" == "en" ]]; then
     ask_yn RUN_SUSTAINED "2/5 Run 50% Adaptive Capacity Endurance (${STRESS_EFFECTIVE_GB} GB working set) + iostat (~$(display_minutes "$EST_SUST_MIN")m) (default y) [Y/n]: "
     ask_yn RUN_NETIP "3/5 Run Global Connectivity, Bulk Download & IP Quality / Denial Risk (~$(display_minutes "$EST_NETIP_MIN")m) (default y) [Y/n]: "
     ask_yn RUN_META "4/5 Run Filesystem Metadata (10,000 files) & SMART / Ext4 Lifetime (~$(display_minutes "$EST_META_MIN")m) (default y) [Y/n]: "
-    if [[ "$AUTO_YES" == "1" ]]; then
+    if [[ -n "$GB_CLI" || "$AUTO_YES" == "1" ]]; then
         GB_ANS="1"
     else
         read_tty "5/5 CPU Benchmark (Geekbench Full Single/Multi-Core, ~$(display_minutes "$EST_GB_MIN")m) [1=GB6 (default), 2=GB5, 3=Skip]: "
@@ -519,7 +544,7 @@ else
     ask_yn RUN_SUSTAINED "2/5 运行 50% 容量自适应持久压测（工作集 ${STRESS_EFFECTIVE_GB} GB）+ 逐分钟 iostat（约 $(display_minutes "$EST_SUST_MIN") 分钟）（回车默认 y）[Y/n]："
     ask_yn RUN_NETIP "3/5 运行 国际互联延迟、大文件下行与 IP 质量 / 被拒访问概率（约 $(display_minutes "$EST_NETIP_MIN") 分钟）（回车默认 y）[Y/n]："
     ask_yn RUN_META "4/5 运行 文件系统元数据（10,000 小文件）与 SMART / Ext4 通电寿命（约 $(display_minutes "$EST_META_MIN") 分钟）（回车默认 y）[Y/n]："
-    if [[ "$AUTO_YES" == "1" ]]; then
+    if [[ -n "$GB_CLI" || "$AUTO_YES" == "1" ]]; then
         GB_ANS="1"
     else
         read_tty "5/5 CPU 性能测试（Geekbench 完整单核/多核跑分，约 $(display_minutes "$EST_GB_MIN") 分钟）[1=GB6 (回车默认), 2=GB5, 3=跳过]："
@@ -532,7 +557,8 @@ fi
 case "$GB_ANS" in
     2|gb5|GB5) GB_MODE="gb5" ;;
     3|n|N|skip|SKIP|0) GB_MODE="skip" ;;
-    *) GB_MODE="gb6" ;;
+    1|gb6|GB6) GB_MODE="gb6" ;;
+    *) usage_error "Invalid Geekbench selection" ;;
 esac
 
 RUN_IOPING="$RUN_CORE"; RUN_MATRIX="$RUN_CORE"; RUN_PROD="$RUN_CORE"; RUN_CONC="$RUN_CORE"

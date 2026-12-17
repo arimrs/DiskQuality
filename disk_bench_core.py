@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 arimrs — Strictly GNU AGPLv3-only; no relicensing permitted.
 """
-DiskQuality v1.1.2 — Bilingual Objective VPS Disk, Concurrency, Global Network & IP Quality Suite
+DiskQuality v1.2.0 — Bilingual Objective VPS Disk, Concurrency, Global Network & IP Quality Suite
 - Tailored for PT / Storage / Backup VPS evaluation (pure objective data, zero subjective advice)
 - Adaptive 50% capacity / 10-minute default disk budget with free-space safeguards
 - Live visual progress bar, thorough pre/post environment cleanup, and friendly kaomoji UX
@@ -45,7 +45,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from statistics import median
 
-VERSION = "v1.1.2 (2026.12.15)"
+VERSION = "v1.2.0 (2026.12.17)"
 DEFAULT_SITE_URL = os.environ.get("DQ_SITE_URL", "https://test.sakurado.top")
 
 TOOL_CREDITS = [
@@ -544,6 +544,17 @@ def calc_overselling_index(topo, matrix_res, prod_res, sustained_res):
     }
 
 
+def _seek_average_ms(ioping):
+    """Extract the average from min/avg/max/mdev, normalizing all ioping units."""
+    metrics = str((ioping or {}).get("direct_seek", "")).split("/")
+    value = metrics[1] if len(metrics) > 1 else metrics[0]
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(ns|[uµμ]s|ms|s)\s*", value)
+    if not match:
+        return None
+    scale = {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "μs": 1e-3, "ms": 1, "s": 1000}
+    return float(match[1]) * scale[match[2]]
+
+
 def _effective_media(topo, ioping, matrix, buffered_mode=False):
     observed = topo.get("effective_media")
     if observed in ("Hybrid", "Virtual/FS"):
@@ -553,18 +564,13 @@ def _effective_media(topo, ioping, matrix, buffered_mode=False):
         rows = {row["name"]: row for row in matrix or [] if not row.get("error")}
         seq_w = rows.get("SEQ1M_W_Q32", {}).get("w_bw_mbs", 0)
         rnd_iops = rows.get("RND4K_R_Q1", {}).get("r_iops", 0)
-    seek_ms = math.inf
-    if ioping and ioping.get("direct_seek_direct", True):
-        samples = re.findall(r"([\d.]+)\s*(ns|[uµμ]s|ms|s)", ioping.get("direct_seek", ""))
-        if len(samples) >= 2:
-            value, unit = samples[1]
-            seek_ms = float(value) * {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "μs": 1e-3, "ms": 1, "s": 1000}[unit]
+    seek_ms = _seek_average_ms(ioping) if ioping and ioping.get("direct_seek_direct", True) else None
     if str(topo.get("rotational")).strip() == "1":
         virt = str(topo.get("virt") or "").lower()
         virtualized = topo.get("virtualized", topo.get("profile") in ("vps", "vds", "container") or
                                any(kind in virt for kind in ("kvm", "qemu", "vm", "xen", "lxc", "vz", "container")))
         if virtualized and (
-                seek_ms < 1.5 or rnd_iops >= 500 or seq_w >= 350):
+                (seek_ms is not None and seek_ms < 1.5) or rnd_iops >= 500 or seq_w >= 350):
             return "SSD (Virtual ROTA=1)"
         return "HDD"
     identity = f"{topo.get('disk_model', '')} {topo.get('base_dev', '')} {topo.get('mount_dev', '')}".lower()
@@ -608,10 +614,9 @@ def calc_disk_score(topo, ioping_res, matrix_res, prod_res, conc_res, sustained_
         avg_lat = sum(lat_vals) / len(lat_vals)
         s_lat = max(5.0, min(100.0, 100.0 / (1.0 + (avg_lat / 15.0) ** 0.85)))
         parts.append((0.15, s_lat)); subs["s_lat"] = f"{s_lat:.0f}"
-    elif ioping_res and ioping_res.get("direct_seek", "N/A") != "N/A":
-        m_u = re.search(r"([0-9.]+)\s*(us|ms)", ioping_res["direct_seek"])
-        if m_u:
-            ms_v = float(m_u.group(1)) / (1000.0 if m_u.group(2) == "us" else 1.0)
+    elif ioping_res:
+        ms_v = _seek_average_ms(ioping_res)
+        if ms_v is not None:
             s_lat = max(5.0, min(100.0, 100.0 / (1.0 + (ms_v / 3.0) ** 0.75)))
             parts.append((0.15, s_lat)); subs["s_lat"] = f"{s_lat:.0f}"
 
@@ -1357,16 +1362,20 @@ def run_fio_job(name, filepath, size_gb, rw, bs, iodepth, numjobs, runtime, dire
         if j.get("error"):
             return {"name": name, "error": True}
         r, w = j["read"], j["write"]
-        return {
-            "name": name,
-            "r_bw_mbs": round(r["bw_bytes"] / (1024 ** 2), 2), "r_iops": round(r["iops"], 1),
-            "r_p95_ms": round(r.get("clat_ns", {}).get("percentile", {}).get("95.000000", 0) / 1e6, 2),
-            "r_p99_ms": round(r.get("clat_ns", {}).get("percentile", {}).get("99.000000", 0) / 1e6, 2),
-            "w_bw_mbs": round(w["bw_bytes"] / (1024 ** 2), 2), "w_iops": round(w["iops"], 1),
-            "w_p95_ms": round(w.get("clat_ns", {}).get("percentile", {}).get("95.000000", 0) / 1e6, 2),
-            "w_p99_ms": round(w.get("clat_ns", {}).get("percentile", {}).get("99.000000", 0) / 1e6, 2),
-            "w_bytes": w.get("io_bytes", 0),
-        }
+        result = {"name": name, "w_bytes": w.get("io_bytes", w.get("io_kbytes", 0) * 1024)}
+        for prefix, stats in (("r", r), ("w", w)):
+            # Older fio versions only expose KiB/s. Missing latency is not zero.
+            rate = stats["bw_bytes"] / 1024**2 if "bw_bytes" in stats else stats["bw"] / 1024
+            result[prefix + "_bw_mbs"] = round(rate, 2)
+            result[prefix + "_iops"] = round(stats["iops"], 1)
+            for percentile in (95, 99):
+                for key, scale in (("clat_ns", 1e6), ("clat_us", 1e3), ("clat_ms", 1), ("clat", 1e3)):
+                    values = stats.get(key, {}).get("percentile", {})
+                    value = values.get(f"{percentile}.000000", values.get(str(percentile)))
+                    if value is not None:
+                        result[f"{prefix}_p{percentile}_ms"] = round(value / scale, 2)
+                        break
+        return result
     except Exception:
         return {"name": name, "error": True}
 
@@ -1575,7 +1584,7 @@ def _urllib_open(url, timeout, family_flag=None, headers=None, follow=True, data
 
         handlers.extend((urllib.request.ProxyHandler({}), FamilyHTTP(), FamilyHTTPS()))
     opener = urllib.request.build_opener(*handlers)
-    request = urllib.request.Request(url, data=data, headers={"User-Agent": "DiskQuality/1.1.2", **(headers or {})})
+    request = urllib.request.Request(url, data=data, headers={"User-Agent": "DiskQuality/1.2.0", **(headers or {})})
     return opener.open(request, timeout=timeout)
 
 
@@ -2087,7 +2096,7 @@ def run_metadata_bench(work_dir):
     }
 
 
-def parse_iostat_minutes(log_path, dev_short, seq_minutes, mount_dev=""):
+def parse_iostat_minutes(log_path, dev_short, seq_minutes, mount_dev="", duration=None):
     """Header-aware iostat -dxm parser compatible with both sysstat 11.x and 12.x."""
     if not os.path.exists(log_path): return []
     col_map = {}
@@ -2113,19 +2122,25 @@ def parse_iostat_minutes(log_path, dev_short, seq_minutes, mount_dev=""):
                 except (ValueError, IndexError):
                     pass
     samples = devices[dev_short] or devices[os.path.basename(mount_dev)]
+    # iostat -y reports completed five-second intervals. Fio startup and
+    # shutdown may outlast the requested workload by several intervals.
+    if duration is not None:
+        samples = samples[:int(duration // 5)]
     minutes = []
     for i in range(0, len(samples), 12):
         chunk = samples[i:i + 12]
         if not chunk: continue
         m_idx = len(minutes) + 1
         n = len(chunk)
+        writes = sum(r[2] for r in chunk)
         minutes.append({
+            "sample_seconds": n * 5,
             "min": m_idx, "is_seq": m_idx <= seq_minutes,
             "r_s": round(sum(r[0] for r in chunk) / n, 1),
             "r_mb": round(sum(r[1] for r in chunk) / n, 2),
             "w_s": round(sum(r[2] for r in chunk) / n, 1),
             "w_mb": round(sum(r[3] for r in chunk) / n, 2),
-            "w_await": round(sum(r[4] for r in chunk) / n, 2),
+            "w_await": round(sum(r[4] * r[2] for r in chunk) / writes, 2) if writes else 0.0,
             "util": round(sum(r[5] for r in chunk) / n, 1),
         })
     return minutes
@@ -2145,10 +2160,12 @@ def _parse_diskstats(text, devices):
     return snapshot
 
 
-def _diskstats_minutes(samples, is_seq):
+def _diskstats_minutes(samples, is_seq, duration=None):
     buckets = {}
     for started, ended, delta in samples:
         elapsed = ended - started
+        if duration is not None:
+            ended = min(ended, duration)
         minute = int(started // 60)
         # Split an interval that straddles a minute; counters cover the whole interval.
         while started < ended:
@@ -2160,7 +2177,7 @@ def _diskstats_minutes(samples, is_seq):
                 totals[index] += value * overlap / elapsed
             started = stop
             minute += 1
-    return [dict(min=minute + 1, is_seq=is_seq, r_s=round(reads / sec, 1),
+    return [dict(min=minute + 1, is_seq=is_seq, sample_seconds=round(sec, 2), r_s=round(reads / sec, 1),
                  r_mb=round(read_sectors / 2048 / sec, 2), w_s=round(writes / sec, 1),
                  w_mb=round(write_sectors / 2048 / sec, 2),
                  w_await=round(write_ms / writes, 2) if writes else 0.0,
@@ -2170,7 +2187,7 @@ def _diskstats_minutes(samples, is_seq):
 
 
 @contextmanager
-def _sample_iostat(log_path, dev_short, mount_dev, is_seq):
+def _sample_iostat(log_path, dev_short, mount_dev, is_seq, duration):
     timeline = []
     devices = [dev for dev in dict.fromkeys((dev_short, os.path.basename(mount_dev))) if dev]
     if not devices:
@@ -2185,7 +2202,7 @@ def _sample_iostat(log_path, dev_short, mount_dev, is_seq):
     def sample():
         previous, stamp = initial[chosen], 0.0
         while True:
-            finished = stop.wait(5)
+            finished = stop.wait(min(5, max(0, duration - stamp)))
             elapsed = time.monotonic() - zero
             current = _parse_diskstats(_read_text("/proc/diskstats"), devices).get(chosen)
             if current is not None and elapsed - stamp >= 0.1:
@@ -2193,7 +2210,7 @@ def _sample_iostat(log_path, dev_short, mount_dev, is_seq):
                 if all(value >= 0 for value in delta):
                     samples.append((stamp, elapsed, delta))
                 previous, stamp = current, elapsed
-            if finished:
+            if finished or elapsed >= duration:
                 return
 
     sampler = threading.Thread(target=sample, daemon=True) if chosen else None
@@ -2226,18 +2243,24 @@ def _sample_iostat(log_path, dev_short, mount_dev, is_seq):
         finally:
             if proc:
                 _ACTIVE_PROCS.discard(proc)
-        parsed = parse_iostat_minutes(log_path, dev_short, math.inf if is_seq else 0, mount_dev)
-        timeline.extend(parsed or _diskstats_minutes(samples, is_seq))
+        parsed = parse_iostat_minutes(log_path, dev_short, math.inf if is_seq else 0, mount_dev, duration)
+        # A final iostat write may race termination. Prefer the more complete series.
+        fallback = _diskstats_minutes(samples, is_seq, duration)
+        def coverage(points):
+            return sum(point["sample_seconds"] for point in points)
+        timeline.extend(fallback if coverage(fallback) > coverage(parsed) + 0.1 else parsed or fallback)
 
 
 def _endurance_summary(timeline):
-    rates = [_num(point.get("w_mb")) for point in timeline if point.get("is_seq") is True]
+    # A short last bucket remains visible but cannot stand in for a full minute.
+    rates = [_num(point.get("w_mb")) for point in timeline
+             if point.get("is_seq") is True and (_num(point.get("sample_seconds", 60)) or 0) >= 59.9]
     rates = [rate for rate in rates if rate is not None]
     initial = rates[:2 if len(rates) >= 4 else 1]
-    steady = rates[-(2 if len(rates) >= 3 else 1):]
+    steady = rates[-2:] if len(rates) >= 3 else rates[1:]
     initial_w_mb = sum(initial) / len(initial) if initial else None
     steady_w_mb = sum(steady) / len(steady) if steady else None
-    retention = round(steady_w_mb / initial_w_mb * 100.0, 1) if initial_w_mb else None
+    retention = round(steady_w_mb / initial_w_mb * 100.0, 1) if initial_w_mb and steady_w_mb is not None else None
     return {
         "initial_w_mb": round(initial_w_mb, 2) if initial_w_mb is not None else None,
         "steady_w_mb": round(steady_w_mb, 2) if steady_w_mb is not None else None,
@@ -2537,7 +2560,7 @@ _REPORT_FIELDS = {
     "ioping": "direct_seek_direct direct_seek cached_read sync_write",
     **dict.fromkeys(("matrix", "production", "concurrency", "seq_write", "rand_mixed"), _JOB_FIELDS),
     "sustained": "seq_write rand_mixed timeline summary",
-    "timeline": "min is_seq r_s r_mb w_s w_mb w_await util",
+    "timeline": "min is_seq sample_seconds r_s r_mb w_s w_mb w_await util",
     "summary": "initial_w_mb steady_w_mb retention_pct slc_drop_detected",
     "network": "hubs downloads",
     "hubs": "hub loss min avg max",
@@ -3913,9 +3936,13 @@ def run_benchmark_cli(args):
                 file_mib = _file_size(mfile) // 1024**2
                 if file_mib:
                     msz = min(msz, file_mib / 1024)
+                    plan["matrix_file_gb"] = msz
             weight = first_weight if idx == 1 else job_weight if idx < len(specs) else None
             finish({phase: time.perf_counter() - started}, weight)
-            show_bar(f"{label_zh} {progress} 完成", f"{label_en} {progress} done")
+            if res.get("error"):
+                show_bar(f"{label_zh} {progress} 失败", f"{label_en} {progress} failed")
+            else:
+                show_bar(f"{label_zh} {progress} 完成", f"{label_en} {progress} done")
         return rows
 
     matrix_res = run_workloads("matrix", matrix_specs, "FIO 矩阵", "FIO Matrix")
@@ -3934,7 +3961,7 @@ def run_benchmark_cli(args):
         show_bar(f"持久压测 A · 顺序写 ({effective_gb} GB, {seq_sec}s)...",
                  f"Endurance A · Sequential write ({effective_gb} GB, {seq_sec}s)...")
         started = time.perf_counter()
-        with _sample_iostat(seq_log, dev_short, topo["mount_dev"], True) as timeline:
+        with _sample_iostat(seq_log, dev_short, topo["mount_dev"], True, seq_sec) as timeline:
             sw = run_fio_job("SUSTAINED_50PCT_SEQ_W", sfile, effective_gb, "write", "1M", 16, 1, seq_sec,
                              io_direct, ioengine=ioe, fallocate="none", probe_write_mbs=write_mbs,
                              on_buffered_fallback=mark_buffered_fallback)
@@ -3950,18 +3977,25 @@ def run_benchmark_cli(args):
             show_bar(f"持久压测 B · 随机混合 ({phase_b_size_gb} GB, {mix_sec}s)...",
                      f"Endurance B · Random mixed I/O ({phase_b_size_gb} GB, {mix_sec}s)...")
             started = time.perf_counter()
-            with _sample_iostat(mix_log, dev_short, topo["mount_dev"], False) as mixed:
+            with _sample_iostat(mix_log, dev_short, topo["mount_dev"], False, mix_sec) as mixed:
                 ms = run_fio_job("SUSTAINED_50PCT_MIX", sfile, phase_b_size_gb, "randrw", "8K", 32, 2, mix_sec,
                                  io_direct, 30, ioengine=ioe, fallocate="none", probe_write_mbs=write_mbs,
                                  on_buffered_fallback=mark_buffered_fallback)
             finish({"sustained_b": time.perf_counter() - started})
-            show_bar("持久压测 B 完成", "Endurance B completed")
+            if ms.get("error"):
+                show_bar("持久压测 B 失败", "Endurance B failed")
+            else:
+                show_bar("持久压测 B 完成", "Endurance B completed")
         else:
             ms = {"name": "SUSTAINED_50PCT_MIX", "error": True, "reason": "insufficient_written_data"}
             finish({"sustained_b": 0.0})
             show_bar("已写入数据不足，跳过持久压测 B", "Endurance B skipped due to insufficient written data")
         if os.path.exists(sfile):
             os.remove(sfile)
+        if sw.get("error"):
+            timeline = []
+        if ms.get("error"):
+            mixed = []
         timeline += [{**point, "min": minute} for minute, point in enumerate(mixed, len(timeline) + 1)]
         sustained_res = {"seq_write": sw, "rand_mixed": ms, "timeline": timeline,
                          "summary": _endurance_summary(timeline)}
@@ -4024,12 +4058,14 @@ def run_benchmark_cli(args):
         try:
             req = urllib.request.Request(
                 args.upload_url, data=json.dumps(public_report(data), ensure_ascii=False, allow_nan=False).encode("utf-8"),
-                headers={"Content-Type": "application/json", "User-Agent": "DiskQuality-CLI/1.1.2"}, method="POST",
+                headers={"Content-Type": "application/json", "User-Agent": "DiskQuality-CLI/1.2.0"}, method="POST",
             )
             with urllib.request.urlopen(req, timeout=20) as resp:
                 rj = json.loads(resp.read(8192).decode("utf-8"))
                 if re.fullmatch(r"https?://[A-Za-z0-9.:-]+/r/[A-Za-z0-9_-]{6,32}", str(rj.get("url"))):
                     data["report_url"] = rj["url"]
+                else:
+                    raise ValueError("Invalid report URL")
         except Exception as e:
             print(f"{C_YEL}[WARN] Upload failed ({type(e).__name__}){C_RST}", flush=True)
 
