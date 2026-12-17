@@ -625,14 +625,33 @@ def _legacy_image(runtime, data, page):
 # Keep PNG generation within the small native service's memory budget. Check the
 # source report on every request, including hits, so deletion and TTL still apply.
 _PNG_TOOL = shutil.which("rsvg-convert")
+_PNG_PRIVATE = os.path.join(APP_DIR, "libexec", "pngquant")
+_PNG_OPT = _PNG_PRIVATE if os.access(_PNG_PRIVATE, os.X_OK) else shutil.which("pngquant")
 _PNG_LOCK = threading.Lock()
 _PNG_CACHE = OrderedDict()
 _PNG_BYTES = 6 * 1024**2
 
 
+def _compact_png(raw, colors):
+    """Reduce transfer size while keeping the original raster as a fallback."""
+    env = dict(os.environ, OMP_NUM_THREADS="1")
+    if _PNG_OPT == _PNG_PRIVATE:
+        env["LD_LIBRARY_PATH"] = os.path.dirname(_PNG_PRIVATE)
+    try:
+        compact = subprocess.run([_PNG_OPT, "--speed", "10", "--nofs", str(colors), "-"],
+                                 input=raw, capture_output=True, timeout=5, check=True, env=env).stdout
+    except (OSError, subprocess.SubprocessError):
+        return raw
+    return compact if len(compact) < len(raw) and compact[:24] == raw[:24] else raw
+
+
 def _render_png(svg, runtime):
     if not _PNG_TOOL:
         raise OSError("rsvg-convert unavailable")
+    overview = 'id="dq-titan"' in svg
+    if _PNG_OPT and not overview:
+        # A uniform table background keeps dithering out of the text-heavy cards.
+        svg = svg.replace('fill="url(#pane)"', 'fill="#f8fbff"')
     source = svg.replace('font-family="WenKai,', 'font-family="DiskQuality Kai,', 1).encode()
     key = (runtime.mtimes, hashlib.sha256(source).digest())
     with _PNG_LOCK:
@@ -640,7 +659,7 @@ def _render_png(svg, runtime):
             _PNG_CACHE.move_to_end(key)
             return _PNG_CACHE[key]
         height = int(re.search(rb'height="(\d+)"', source)[1])
-        width = min(1152, int(math.sqrt(3_600_000 * 960 / height)), 15000 * 960 // height)
+        width = min(1152 if overview else 960, int(math.sqrt(3_200_000 * 960 / height)), 15000 * 960 // height)
         if width < 1:
             raise ValueError("Invalid image dimensions")
         env = dict(os.environ, FONTCONFIG_FILE=os.path.join(APP_DIR, "web", "fonts.conf"),
@@ -650,6 +669,8 @@ def _render_png(svg, runtime):
         png = result.stdout
         if not png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise ValueError("Invalid raster image")
+        if _PNG_OPT:
+            png = _compact_png(png, 256 if overview else 128)
         if len(png) <= _PNG_BYTES:
             _PNG_CACHE[key] = png
             while len(_PNG_CACHE) > 48 or sum(map(len, _PNG_CACHE.values())) > _PNG_BYTES:

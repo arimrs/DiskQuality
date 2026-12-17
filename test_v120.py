@@ -154,6 +154,16 @@ class Measurement(unittest.TestCase):
 
 
 class GlassReport(unittest.TestCase):
+    def test_optional_compression_falls_back_to_original(self):
+        source = b"\x89PNG\r\n\x1a\n" + bytes(60)
+        with patch.object(server, "_PNG_OPT", "pngquant"), patch.object(server.subprocess, "run") as run:
+            run.return_value.stdout = b"invalid"
+            self.assertEqual(server._compact_png(source, 128), source)
+            run.return_value.stdout = source[:46]
+            self.assertEqual(server._compact_png(source, 128), source[:46])
+            run.side_effect = subprocess.TimeoutExpired("pngquant", 5)
+            self.assertEqual(server._compact_png(source, 128), source)
+
     def test_self_contained_snapshot(self):
         source = {
             "lang": "en", "disk_score": None,
