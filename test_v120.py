@@ -284,6 +284,29 @@ class LocalAPI(unittest.TestCase):
         (self.root / "ip").symlink_to(self.root.resolve())
         self.request("/api/ip/upload", 507, b"report")
 
+    def test_capacity_guards(self):
+        from types import SimpleNamespace
+        info = SimpleNamespace(f_blocks=20_000_000, f_bavail=5 * 1024**3 // 4096,
+                               f_frsize=4096, f_files=100000, f_favail=99000)
+        with patch.object(server.os, "fstatvfs", return_value=info):
+            self.request("/api/upload", 507, b'{"topology":{}}')
+            info.f_bavail += 1000
+            info.f_favail = 5000
+            self.request("/api/ip/upload", 507, b"report")
+            info.f_favail += 1
+            self.request("/api/upload", 200, b'{"topology":{}}')
+
+    def test_constant_time_upload(self):
+        with patch.object(server, "STORE_LIMIT", 0):
+            (self.root / "legacy.json").write_text('{"topology":{}}')
+            self.assertEqual(json.loads(self.request("/healthz", 200))["reports"], 1)
+            with patch.object(server.os, "scandir", side_effect=AssertionError("unexpected scan")):
+                self.request("/api/upload", 200, b'{"topology":{}}')
+                self.request("/api/ip/upload", 200, b"report")
+                self.assertEqual(json.loads(self.request("/healthz", 200))["reports"], 2)
+            with patch.dict(server._COUNTS, clear=True):
+                self.assertEqual(json.loads(self.request("/healthz", 200))["reports"], 2)
+
     def test_proxy_mode(self):
         with patch.dict(os.environ, DQ_TRUST_LOOPBACK_PROXY="1"):
             for i in range(6):

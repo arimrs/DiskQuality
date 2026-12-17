@@ -287,7 +287,37 @@ def _allow(handler, buckets, limit):
 
 
 _STORE_LOCK = threading.Lock()
-STORE_LIMIT = int(os.getenv("DQ_STORE_LIMIT", "10000"))
+STORE_LIMIT = int(os.getenv("DQ_STORE_LIMIT", "0"))
+if STORE_LIMIT < 0:
+    raise ValueError("DQ_STORE_LIMIT must be nonnegative")
+_COUNTS = {}
+
+
+def _generation(directory):
+    s = os.fstat(directory)
+    return s.st_dev, s.st_ino, s.st_mtime_ns, s.st_ctime_ns
+
+
+def _report_count(directory, suffix):
+    # Called under _STORE_LOCK. A restart, remount or external change triggers a recount.
+    generation = _generation(directory)
+    cached = _COUNTS.get(suffix)
+    if cached and cached[0] == generation:
+        return cached[1]
+    with os.scandir(directory) as entries:
+        count = sum(e.name.endswith(suffix) and e.is_file(follow_symlinks=False) for e in entries)
+    _COUNTS[suffix] = generation, count
+    return count
+
+
+def _check_capacity(space, length):
+    block = space.f_frsize or space.f_bsize
+    reserve = max(256 * 1024**2, min(5 * 1024**3, space.f_blocks * block // 10))
+    allocation = ((length + block - 1) // block + 1) * block
+    if space.f_bavail * block < reserve + allocation:
+        raise OSError("Low free space")
+    if space.f_files and space.f_favail <= space.f_files // 20:
+        raise OSError("Low free inodes")
 
 
 @contextmanager
@@ -307,12 +337,12 @@ def _directory(ip):
 def _store(raw, ip):
     suffix = ".ansi" if ip else ".json"
     with _STORE_LOCK, _directory(ip) as directory:
-        space = os.fstatvfs(directory)
-        if space.f_bavail * space.f_frsize < 256 * 1024**2 + len(raw):
-            raise OSError("Low free space")
-        with os.scandir(directory) as entries:
-            if sum(entry.name.endswith(suffix) for entry in entries) >= STORE_LIMIT:
-                raise OSError("Report quota reached")
+        _check_capacity(os.fstatvfs(directory), len(raw))
+        if STORE_LIMIT and _report_count(directory, suffix) >= STORE_LIMIT:
+            raise OSError("Report quota reached")
+        cached = _COUNTS.get(suffix)
+        if cached and cached[0] != _generation(directory):
+            cached = None
         temp = "." + secrets.token_hex(16)
         fd = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory)
         try:
@@ -323,10 +353,12 @@ def _store(raw, ip):
             rid = ("".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(10))
                    if ip else secrets.token_urlsafe(12))
             os.link(temp, rid + suffix, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-            return rid
         finally:
             os.unlink(temp, dir_fd=directory)
             os.fsync(directory)
+        if cached:
+            _COUNTS[suffix] = _generation(directory), cached[1] + 1
+        return rid
 
 
 def _read_report(rid, ip=False):
@@ -413,7 +445,7 @@ def cleanup_expired():
     now = time.time()
     for ip in (False, True):
         try:
-            with _directory(ip) as directory:
+            with _STORE_LOCK, _directory(ip) as directory:
                 entries = []
                 for name in os.listdir(directory):
                     if not name.endswith(".ansi" if ip else ".json"):
@@ -754,7 +786,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/robots.txt":
             return self._send(200, "User-agent: *\nDisallow: /r/\nDisallow: /api/\n", "text/plain; charset=utf-8", cache="public, max-age=3600")
         if path == "/healthz":
-            reports = sum(file.is_file() for file in Path(DATA_DIR).glob("*.json"))
+            with _STORE_LOCK, _directory(False) as directory:
+                reports = _report_count(directory, ".json")
             health = {"ok": True, "version": core.VERSION, "reports": reports, "reloaded_at": runtime.reloaded_at}
             return self._send(200, json.dumps(health), "application/json")
         if path == "/run.sh" or (path == "/" and ("curl" in ua or "wget" in ua or "raw=1" in self.path)):

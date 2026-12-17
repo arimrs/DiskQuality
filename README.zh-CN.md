@@ -117,6 +117,8 @@ systemctl daemon-reload && systemctl enable --now diskquality-web.service
 
 升级时保留原有数据目录和挂载，更新服务端代码（包括 `glass_export.py` 和完整的 `web/` 目录）后重启服务。报告默认长期保存（`DQ_TTL_SECONDS=0`）。
 
+报告数量默认不再受 1 万份限制（`DQ_STORE_LIMIT=0`）。设为正整数可分别限制两类报告的数量。服务端预留文件系统容量的 10%（最低 256 MiB，最高 5 GiB）和 5% 的 inode。触及限制时，新上传返回 HTTP 507，已有报告仍可读取。日志和备份需要另留空间。
+
 在线 PNG 图卡需要 `rsvg-convert`，可选用 `pngquant` 压缩。缺少渲染器时，嵌入链接使用 SVG。
 
 在项目根目录运行以下命令，可从已保存的 JSON 生成离线网页。

@@ -117,6 +117,8 @@ Reverse proxy port `8765` with Nginx or Caddy. The server enforces strict privac
 
 When upgrading, keep the data directory and mounts in place. Update the server files, including `glass_export.py` and all of `web/`, then restart the service. Reports persist by default (`DQ_TTL_SECONDS=0`).
 
+New uploads no longer stop at 10,000 reports. The default `DQ_STORE_LIMIT=0` disables the count limit. A positive value caps each format separately. The server reserves 10% of filesystem capacity (at least 256 MiB and at most 5 GiB) and 5% of inodes. When a limit is reached, uploads return HTTP 507 and existing reports remain readable. Budget separately for logs and backups.
+
 Install `rsvg-convert` for online PNG cards and optionally `pngquant` for compression. Embedded images fall back to SVG when the renderer is unavailable.
 
 Render a saved JSON report from the project root with the following command.
