@@ -1,4 +1,4 @@
-**English** | [简体中文](README.zh-CN.md)
+**English** | [Simplified Chinese](README.zh-CN.md)
 
 <h1 align="center"><img src="assets/hero-banner.svg" alt="DiskQuality" width="1200"></h1>
 
@@ -40,7 +40,7 @@ The endurance test writes to disk. The default 10-minute budget covers disk test
 
 ## Web Report
 
-[Download the sample HTML](https://github.com/arimrs/DiskQuality/releases/download/v1.2.0/DiskQuality-v1.2.0-demo.html) and open it offline to explore both views with synthetic data. In the endurance chart, switch from write speed (写入速度) to write wait time (写入等待) to compare the same minute across both measurements.
+[Download the sample HTML](https://github.com/arimrs/DiskQuality/releases/download/v1.2.0/DiskQuality-v1.2.0-demo.html) and open it offline to explore both views with synthetic data. In the endurance chart, switch between write speed and write wait time to compare the two measurements for the same minute.
 
 ![Full report showing throughput, random IOPS, six component scores and minute-by-minute write speed](assets/report-v120.png)
 
@@ -55,13 +55,13 @@ Existing report and SVG links render from the original records. Historical score
 
 ### Export a Report
 
-| Goal | Choose in Export (导出) | Result |
+| Goal | Export option | Result |
 | --- | --- | --- |
-| Keep interactive controls | Save page (保存网页) | A single HTML file that works offline |
-| Share one section | Preview cards (预览图卡) → Download PNG (下载本页 PNG) | Up to six cards, depending on the tests run |
+| Keep interactive controls | Save page | A single HTML file that works offline |
+| Share one section | Preview cards → Download PNG | One image for the selected section |
 | Embed in an article | Markdown | A vertical stack of images |
 | Group by test | NodeSeek | One tab per section |
-| Record measurements | Copy text (复制文本) | Plain text for tickets or logs |
+| Record measurements | Copy text | Plain text for tickets or logs |
 
 Readers need access to the image URLs. Offline reports without a public gallery use tables for both Markdown and NodeSeek.
 
