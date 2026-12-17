@@ -3,51 +3,30 @@
 <h1 align="center"><img src="assets/hero-banner.svg" alt="DiskQuality" width="1200"></h1>
 
 <p align="center">
-  <a href="CHANGELOG.md"><kbd>v1.1.0</kbd></a>
+  <a href="https://github.com/arimrs/DiskQuality/releases/tag/v1.2.0"><kbd>v1.2.0</kbd></a>
   <a href="LICENSE"><kbd>GNU AGPL-3.0-only</kbd></a>
   <kbd>Python 3</kbd>
   <kbd>Linux Multi-Arch</kbd>
-  <kbd>EN/ZH Bilingual</kbd>
+  <kbd>EN/ZH CLI</kbd>
 </p>
 
-超轻量、中英双语（**简体中文 / English**）、纯客观数据的 Linux 深度测评套件，适用于 **PT 刷流机、大盘存储机、备份服务器、VDS 与裸金属独立服务器**，并配套独立在线报告。
+DiskQuality 测量 Linux 服务器的顺序读写、随机 IOPS、延迟和持续写入表现，也可选测 CPU、网络和 IP 质量。终端支持中英文，网页报告使用中文。
 
-- **10 分钟自适应磁盘预算**：持久压测最高按目标盘容量的 50% 规划，工作集受可用空间和实测写速约束。可用空间低于 1.5 GiB，或占用超过 90% 且可用空间低于 10 GiB 时终止。占用超过 65% 且可用空间至少 5 GiB 时，持久压测文件最多使用可用空间的 35%。
-- **Hybrid (SSD+HDD) 与磁盘清单**：识别 SSD、NVMe、HDD、混合介质、分层缓存、可写数据卷和未挂载磁盘。默认保留可写目标。root 可在交互提示中选择临时挂载已有文件系统，运行结束或收到 Ctrl+C、SIGTERM 时自动卸载。
-- **通用 Linux**：使用 Bash 和 Python 3 即可在 Debian、Alpine 与 BusyBox 等精简环境运行。非 Root / 共享主机模式依次检查 HOME、当前目录与 /tmp，选用有至少 1 GiB 可用空间的可写路径。该模式下持久文件上限为可用空间的 25% 且不超过 16 GiB，矩阵文件不超过 1 GiB。可使用 Python 完成 I/O、延迟、磁盘统计与 HTTP 请求。受支持架构默认使用 Geekbench 6.7.2。
-- **不可压缩数据预测速与 ETA 校准**：以 64 MiB 读写预测速和阶段实测时间校准实时 ETA。结合 Direct I/O 实测校验虚拟磁盘旋转标志，并显式标记缓冲 I/O。
-- **客观量化评分与纯数据呈现**：内置 **硬盘综合评分（`0–100` / `S+`–`D`）**、独立服务器基准 **超售指数（`0–100`，越低越好）** 与 **多源 IP 综合风控值（`0–100`，完整透明展示各 API 原始构成）**，去除一切主观调优废话。
-- **NAT 与 IPv6**：报告识别公网 IPv4、双栈、IPv6-Only 与 NAT 共用出口。IP 质量锁定单一地址族，并以可用、受限、拒绝三态展示平台访问结果。TCP RTT 在 DNS 解析完成后计时。
-- **交互选测与独立清理**：4 组模块选测及 Geekbench 6、5 或跳过选项。每次运行使用独立临时目录。可在具备权限时安装可选工具，也可直接使用内置 Python 方案。
-- **网页报告** — 新旧报告均提供中文完整和精简视图。在「导出」中保存可离线交互的网页、预览并下载每页 PNG，或复制纯文本。服务器安装 rsvg-convert 后，NodeSeek 分栏和通用 Markdown 会自动引用 PNG 图卡，未安装时使用 SVG，读者需要有权访问报告服务。离线版复制到论坛时使用表格。原有网页和 SVG 链接按原地址从保存的 JSON 实时渲染，无需迁移数据。报告默认长期保存（`DQ_TTL_SECONDS=0`）。请在 `server.py` 同级目录保留 `glass_export.py` 和完整的 `web/` 目录，运行 `python3 server.py --render-report report.json > report.html` 可从已保存的 JSON 生成离线报告。 私有报告如需引用单独托管的公开图卡，生成网页时可追加 `--public-card-base https://example.org/cards`。按实际分组在该目录提供 `overview.png`、`fio.png`、`sustained.png`、`device.png`、`network.png` 和 `ip.png`。此参数只引用现有图片，不上传文件。
-- **交互式一键命令生成器**：在双语首页选择报告语言、时间预算、平台、Geekbench 模式和自动确认，即可复制命令。
-
----
-
-## 展示效果预览
-
-以下预览基于脱敏的 1 TB KVM 存储节点实测记录，并补充了 Geekbench、并发、互联和 IP 示例数据。战报标明了示例数据，以下图片均由报告渲染器直接生成。
-
-![DiskQuality 矢量战报图预览](assets/preview-card-zh.svg)
-
-<details>
-<summary>终端卡片预览</summary>
-
-![DiskQuality 终端概览预览](assets/preview-terminal-zh.svg)
-
-</details>
-
----
+[快速开始](#快速开始) · [下载离线交互示例](https://github.com/arimrs/DiskQuality/releases/download/v1.2.0/DiskQuality-v1.2.0-demo.html) · [自建报告服务](#自建在线报告服务端) · [更新日志](CHANGELOG.md)
 
 ## 快速开始
 
-在任意 Linux 服务器（Debian / Ubuntu / RHEL / Rocky / AlmaLinux / Alpine / Arch / openSUSE）上直接运行：
+在已获授权的 Linux 主机上用 Bash 运行，需要 Python 3 和 curl。
 
 ```bash
-bash <(curl -sL https://test.sakurado.top)
+bash <(curl -fsSL https://test.sakurado.top/run.sh) --lang zh
 ```
 
-可选参数：
+持久压测会实际写盘。默认 10 分钟是磁盘测试预算，整次运行可能更久。脚本会上传脱敏报告。支持的主机默认运行 Geekbench 6 并公开提交成绩，追加 `--gb skip` 可跳过该项。
+
+<details>
+<summary>命令行参数</summary>
+
 - `-l, --lang <zh|en>`：预设简体中文或英文
 - `-d, --dir <path>`：指定测评路径（root 默认 `/`，非 Root / 共享主机模式自动选取可写路径）
 - `-m, --minutes <N>`：磁盘测评预算（分钟，默认 `10`）
@@ -57,7 +36,48 @@ bash <(curl -sL https://test.sakurado.top)
 - `-y, --yes`：使用默认选项并跳过挂载提示
 - `-h, --help`：查看命令帮助
 
----
+</details>
+
+## 网页报告
+
+[下载示例 HTML](https://github.com/arimrs/DiskQuality/releases/download/v1.2.0/DiskQuality-v1.2.0-demo.html)，用浏览器离线打开即可体验完整和精简视图。下图使用模拟数据。选择「持久压测」中的「写入等待」，就能对照同一分钟的写入速度和等待时间。
+
+![完整视图，显示顺序读写、随机 IOPS、六项评分和逐分钟写入速度](assets/report-v120.png)
+
+<details>
+<summary>查看深色精简视图</summary>
+
+![深色精简视图，显示关键读写数据和稳态写入保留率](assets/compact-v120.png)
+
+</details>
+
+原网页和 SVG 地址继续有效。服务端读取原始记录生成新版报告，保留历史分数。旧版未记录的指标显示为「—」。稳态写入保留率至少需要两段完整的顺序写入分钟样本。
+
+### 导出报告
+
+| 需要 | 在「导出」中选择 | 结果 |
+| --- | --- | --- |
+| 保留交互 | 保存网页 | 单个 HTML 文件，离线可切换图表和明细 |
+| 分享单项测试 | 预览图卡 → 下载本页 PNG | 按已测项目选择图卡，最多六张 |
+| 嵌入文章 | 复制为通用 Markdown | 在线报告纵向排列图卡 |
+| 分栏展示 | 复制为 NodeSeek 格式 | 在线报告按测试项目分栏 |
+| 记录数值 | 复制文本 | 粘贴到工单或日志 |
+
+读者需要有权访问图卡地址。没有关联公开图卡的离线报告会在两种排版格式中使用表格。
+
+<details>
+<summary>测试预算、磁盘选择和运行环境</summary>
+
+- **10 分钟自适应磁盘预算**：持久压测最高按目标盘容量的 50% 规划，工作集受可用空间和实测写速约束。可用空间低于 1.5 GiB，或占用超过 90% 且可用空间低于 10 GiB 时终止。占用超过 65% 且可用空间至少 5 GiB 时，持久压测文件最多使用可用空间的 35%。
+- **Hybrid (SSD+HDD) 与磁盘清单**：识别 SSD、NVMe、HDD、混合介质、分层缓存、可写数据卷和未挂载磁盘。默认保留可写目标。root 可在交互提示中选择临时挂载已有文件系统，运行结束或收到 Ctrl+C、SIGTERM 时自动卸载。
+- **通用 Linux**：使用 Bash 和 Python 3 即可在 Debian、Alpine 与 BusyBox 等精简环境运行。非 Root / 共享主机模式依次检查 HOME、当前目录与 /tmp，选用有至少 1 GiB 可用空间的可写路径。该模式下持久文件上限为可用空间的 25% 且不超过 16 GiB，矩阵文件不超过 1 GiB。可使用 Python 完成 I/O、延迟、磁盘统计与 HTTP 请求。受支持架构默认使用 Geekbench 6.7.2。
+- **不可压缩数据预测速与 ETA 校准**：以 64 MiB 读写预测速和阶段实测时间校准实时 ETA。结合 Direct I/O 实测校验虚拟磁盘旋转标志，并显式标记缓冲 I/O。
+- **客观量化评分与纯数据呈现**：内置 **硬盘综合评分（`0–100` / `S+`–`D`）**、独立服务器基准 **超售指数（`0–100`，越低越好）** 与 **多源 IP 综合风控值（`0–100`，完整透明展示各 API 原始构成）**。
+- **NAT 与 IPv6**：报告识别公网 IPv4、双栈、IPv6-Only 与 NAT 共用出口。IP 质量锁定单一地址族，并以可用、受限、拒绝三态展示平台访问结果。TCP RTT 在 DNS 解析完成后计时。
+- **交互选测与独立清理**：4 组模块选测及 Geekbench 6、5 或跳过选项。每次运行使用独立临时目录。可在具备权限时安装可选工具，也可直接使用内置 Python 方案。
+- **交互式一键命令生成器**：在双语首页选择终端语言、时间预算、平台、Geekbench 模式和自动确认，即可复制命令。
+
+</details>
 
 ## 测评维度
 
@@ -79,7 +99,7 @@ bash <(curl -sL https://test.sakurado.top)
 9. **多源 IP 质量、综合风控值与平台可达性**：
    - **IP 基础画像**：ASN/组织/归属地、机房/住宅与原生/广播判定、`ping0.cc` 归属交叉校验、出站 SMTP 25 端口检测、3 库 DNSBL 黑名单（`Spamhaus` / `Barracuda` / `SpamCop`）。
    - **综合风控值（`0–100`，越低越干净）与各 API 构成明细**：综合对接 **IPPure**、**IP2Location.io**、**ping0.cc**、**ProxyCheck.io**、**Scamalytics**、**ip-api.com** 与 **DNSBL**，并将每个接口的原始分值清晰列出。
-   - **10 大主流平台可达性与被拒概率**：Cloudflare、Google、YouTube、Netflix、Disney+、TikTok、OpenAI、Reddit、GitHub、Steam。
+   - **14 个平台的可达性**。TikTok, Disney+, Netflix, YouTube, Amazon Prime Video, Reddit, ChatGPT, Spotify, Quora, Claude, Gemini, Max, DAZN, Twitch。
 10. **文件系统元数据与介质通电寿命溯源**：10,000 × 4KB 小文件创建/Stat/读/删速率、`smartctl` SATA/NVMe 通电小时读取及 Ext4 超级块创建时间/挂载次数/累计写入量。
 
 ---
@@ -94,6 +114,18 @@ systemctl daemon-reload && systemctl enable --now diskquality-web.service
 ```
 
 使用 Nginx / Caddy 反向代理本地 `8765` 端口即可。服务端内置防存储型 XSS 转义、服务端强制 IP 二次打码与主机名剥离、`CSP` / `X-Robots-Tag: noindex, nofollow, noarchive` / `Referrer-Policy: no-referrer` / `X-Frame-Options: DENY` 安全隐私头及 `/robots.txt` 防收录策略。
+
+升级时保留原有数据目录和挂载，更新服务端代码（包括 `glass_export.py` 和完整的 `web/` 目录）后重启服务。报告默认长期保存（`DQ_TTL_SECONDS=0`）。
+
+在线 PNG 图卡需要 `rsvg-convert`，可选用 `pngquant` 压缩。缺少渲染器时，嵌入链接使用 SVG。
+
+在项目根目录运行以下命令，可从已保存的 JSON 生成离线网页。
+
+```bash
+python3 server.py --render-report report.json > report.html
+```
+
+私有报告如需引用单独托管的公开图卡，在重定向符号 `>` 前添加 `--public-card-base https://example.org/cards`。按已测分组在该目录提供 `overview.png`、`fio.png`、`sustained.png`、`device.png`、`network.png` 和 `ip.png`。此选项只引用已有图片，不上传文件。
 
 ---
 

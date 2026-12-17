@@ -3,51 +3,30 @@
 <h1 align="center"><img src="assets/hero-banner.svg" alt="DiskQuality" width="1200"></h1>
 
 <p align="center">
-  <a href="CHANGELOG.md"><kbd>v1.1.0</kbd></a>
+  <a href="https://github.com/arimrs/DiskQuality/releases/tag/v1.2.0"><kbd>v1.2.0</kbd></a>
   <a href="LICENSE"><kbd>GNU AGPL-3.0-only</kbd></a>
   <kbd>Python 3</kbd>
   <kbd>Linux Multi-Arch</kbd>
-  <kbd>EN/ZH Bilingual</kbd>
+  <kbd>EN/ZH CLI</kbd>
 </p>
 
-An ultra-lightweight, bilingual (**English / 简体中文**), purely objective Linux benchmark suite built for **PT seedboxes, storage VPS, backup servers, VDS, and bare-metal dedicated servers**, paired with a self-contained web report.
+DiskQuality measures Linux storage throughput, random IOPS, latency and sustained write performance. Optional tests cover CPU, network connectivity and IP quality. The CLI supports English and Simplified Chinese. The web report is in Chinese.
 
-- **10-minute adaptive disk budget** — Endurance targets up to 50% of disk capacity, bounded by available space and measured write speed. The run aborts below 1.5 GiB free, or above 90% usage with less than 10 GiB free. Above 65% usage with at least 5 GiB free, the endurance file is capped at 35% of available space.
-- **Hybrid (SSD+HDD) and storage inventory** — Detects SSD, NVMe, HDD, mixed-media hosts, cache tiers, writable data volumes, and unmounted disks. The default keeps the current writable target. With root privileges, the prompt can temporarily mount an existing filesystem and unmounts it during cleanup, including on Ctrl+C and SIGTERM.
-- **Universal Linux** — Runs on minimal Debian, Alpine and BusyBox-based systems with Bash and Python 3. Non-Root / Box mode selects the first writable path with at least 1 GiB free from HOME, the current directory, and /tmp. Its endurance file is capped at 25% of available space and 16 GiB, and its matrix file at 1 GiB. Optional tools use Python fallbacks for I/O, latency, disk telemetry, and HTTP. Geekbench 6.7.2 is the default CPU benchmark on supported architectures.
-- **Incompressible speed probe and calibrated ETA** — A 64 MiB write/read probe and measured phase timings guide live runtime estimates. Virtual rotational flags are cross-checked against measured direct I/O, and buffered results are labeled.
-- **Quantifiable Scores & Pure Objective Data**: Computes an objective **Disk Composite Score (`0–100`, Grade `S+`–`D`)**, a Dedicated-baseline **Overselling Index (`0–100`, lower is better)**, and a **Multi-API Composite IP Risk Score (`0–100`, transparent per-API breakdown)** — zero subjective tuning fluff.
-- **NAT and IPv6 support** — Reports identify public IPv4, dual stack, IPv6-only, and NAT with a shared exit IP. IP quality probes lock to one address family and distinguish allowed, restricted, and denied access. TCP RTT excludes DNS lookup time.
-- **Interactive modules and isolated cleanup** — Choose four test groups and Geekbench 6, 5, or skip. Each run uses its own temporary workspace. Missing utilities can be installed where privileges permit, or the run can continue with the built-in Python fallbacks.
-- **Web report** — New and historical links open a Chinese report with full and compact views. Export the interactive HTML for offline reading, download each visual card as PNG, or copy plain text. NodeSeek embeds PNG cards when the server has rsvg-convert on its PATH, with SVG as a fallback. Markdown stacks the same images. Readers need access to the report server. Offline copies use tables for Markdown and NodeSeek. Existing HTML and SVG URLs render from stored JSON on read without a data migration. Reports persist by default (`DQ_TTL_SECONDS=0`). Keep `glass_export.py` and the complete `web/` directory alongside `server.py`. Render a local copy with `python3 server.py --render-report report.json > report.html`. For a private snapshot with a separate public gallery, use `--public-card-base https://example.org/cards` with `--render-report`. Place the exported PNGs there as `overview.png`, `fio.png`, `sustained.png`, `device.png`, `network.png` and `ip.png` for the available sections. The option only links existing files.
-- **Interactive Command Builder** — Pick the report language, time budget, server profile, Geekbench mode, and auto-yes on the bilingual landing page, then copy the command.
-
----
-
-## Visual Preview
-
-An anonymized 1 TB KVM storage-node report with illustrative Geekbench, concurrency, network, and IP data. The card marks the sample, and these previews are generated directly by the report renderers.
-
-![DiskQuality vector infographic preview](assets/preview-card-en.svg)
-
-<details>
-<summary>Terminal Card preview</summary>
-
-![DiskQuality terminal overview preview](assets/preview-terminal-en.svg)
-
-</details>
-
----
+[Quick start](#quick-start) · [Download the interactive demo](https://github.com/arimrs/DiskQuality/releases/download/v1.2.0/DiskQuality-v1.2.0-demo.html) · [Self-hosting](#self-hosting-the-report-server) · [Changelog](CHANGELOG.md)
 
 ## Quick Start
 
-Run directly on any Linux server (Debian / Ubuntu / RHEL / Rocky / AlmaLinux / Alpine / Arch / openSUSE):
+Run this command in Bash on a Linux host you have permission to test. It requires Python 3 and curl.
 
 ```bash
-bash <(curl -sL https://test.sakurado.top)
+bash <(curl -fsSL https://test.sakurado.top/run.sh) --lang en
 ```
 
-Optional CLI flags:
+The endurance test writes to disk. The default 10-minute budget covers disk tests, so the full run may take longer. The script uploads a sanitized report. On supported hosts, Geekbench 6 submits scores publicly by default. Add `--gb skip` to skip that test.
+
+<details>
+<summary>Command-line options</summary>
+
 - `-l, --lang <zh|en>`: Pre-select Simplified Chinese or English
 - `-d, --dir <path>`: Target directory (root defaults to `/`, Non-Root / Box selects a writable path)
 - `-m, --minutes <N>`: Total time budget in minutes (default: `10` for disk workloads)
@@ -57,7 +36,48 @@ Optional CLI flags:
 - `-y, --yes`: Accept defaults and skip the mount prompt
 - `-h, --help`: Show usage help
 
----
+</details>
+
+## Web Report
+
+[Download the sample HTML](https://github.com/arimrs/DiskQuality/releases/download/v1.2.0/DiskQuality-v1.2.0-demo.html) and open it offline to explore both views with synthetic data. In the endurance chart, switch from write speed (写入速度) to write wait time (写入等待) to compare the same minute across both measurements.
+
+![Full report showing throughput, random IOPS, six component scores and minute-by-minute write speed](assets/report-v120.png)
+
+<details>
+<summary>Preview the compact view in dark mode</summary>
+
+![Compact report showing key read and write metrics and steady-state write retention](assets/compact-v120.png)
+
+</details>
+
+Existing report and SVG links render from the original records. Historical scores stay unchanged. A dash marks missing metrics. Write retention requires at least two complete minutes of sequential write samples.
+
+### Export a Report
+
+| Goal | Choose in Export (导出) | Result |
+| --- | --- | --- |
+| Keep interactive controls | Save page (保存网页) | A single HTML file that works offline |
+| Share one section | Preview cards (预览图卡) → Download PNG (下载本页 PNG) | Up to six cards, depending on the tests run |
+| Embed in an article | Markdown | A vertical stack of images |
+| Group by test | NodeSeek | One tab per section |
+| Record measurements | Copy text (复制文本) | Plain text for tickets or logs |
+
+Readers need access to the image URLs. Offline reports without a public gallery use tables for both Markdown and NodeSeek.
+
+<details>
+<summary>Test budgets, storage selection and runtime requirements</summary>
+
+- **10-minute adaptive disk budget** — Endurance targets up to 50% of disk capacity, bounded by available space and measured write speed. The run aborts below 1.5 GiB free, or above 90% usage with less than 10 GiB free. Above 65% usage with at least 5 GiB free, the endurance file is capped at 35% of available space.
+- **Hybrid (SSD+HDD) and storage inventory** — Detects SSD, NVMe, HDD, mixed-media hosts, cache tiers, writable data volumes, and unmounted disks. The default keeps the current writable target. With root privileges, the prompt can temporarily mount an existing filesystem and unmounts it during cleanup, including on Ctrl+C and SIGTERM.
+- **Universal Linux** — Runs on minimal Debian, Alpine and BusyBox-based systems with Bash and Python 3. Non-Root / Box mode selects the first writable path with at least 1 GiB free from HOME, the current directory, and /tmp. Its endurance file is capped at 25% of available space and 16 GiB, and its matrix file at 1 GiB. Optional tools use Python fallbacks for I/O, latency, disk telemetry, and HTTP. Geekbench 6.7.2 is the default CPU benchmark on supported architectures.
+- **Incompressible speed probe and calibrated ETA** — A 64 MiB write/read probe and measured phase timings guide live runtime estimates. Virtual rotational flags are cross-checked against measured direct I/O, and buffered results are labeled.
+- **Quantifiable Scores & Pure Objective Data**: Computes an objective **Disk Composite Score (`0–100`, Grade `S+`–`D`)**, a Dedicated-baseline **Overselling Index (`0–100`, lower is better)**, and a **Multi-API Composite IP Risk Score (`0–100`, transparent per-API breakdown)**.
+- **NAT and IPv6 support** — Reports identify public IPv4, dual stack, IPv6-only, and NAT with a shared exit IP. IP quality probes lock to one address family and distinguish allowed, restricted, and denied access. TCP RTT excludes DNS lookup time.
+- **Interactive modules and isolated cleanup** — Choose four test groups and Geekbench 6, 5, or skip. Each run uses its own temporary workspace. Missing utilities can be installed where privileges permit, or the run can continue with the built-in Python fallbacks.
+- **Interactive Command Builder** — Pick the CLI language, time budget, server profile, Geekbench mode, and auto-yes on the bilingual landing page, then copy the command.
+
+</details>
 
 ## Benchmark Dimensions
 
@@ -79,7 +99,7 @@ Optional CLI flags:
 9. **Multi-Source IP Quality, Composite Risk & Platform Reachability**:
    - **IP Identity & Native/Broadcast Check**: ASN, Org, Location, Datacenter/Residential & Native/Broadcast status, `ping0.cc` geo cross-check, SMTP Port 25 outbound check, and 3-zone DNSBL (`Spamhaus`, `Barracuda`, `SpamCop`).
    - **Composite Risk Score (`0–100`, lower is cleaner) + Full Per-API Breakdown**: Transparently aggregates **IPPure**, **IP2Location.io**, **ping0.cc**, **ProxyCheck.io**, **Scamalytics**, **ip-api.com**, and **DNSBL**, displaying every API's exact value.
-   - **10-Platform Reachability & Denial Probability**: Cloudflare, Google, YouTube, Netflix, Disney+, TikTok, OpenAI, Reddit, GitHub, and Steam.
+   - **Reachability across 14 platforms** — TikTok, Disney+, Netflix, YouTube, Amazon Prime Video, Reddit, ChatGPT, Spotify, Quora, Claude, Gemini, Max, DAZN, Twitch.
 10. **Filesystem Metadata & Lifetime Diagnostics**: 10,000 × 4KB create/stat/read/unlink rates, `smartctl` SATA/NVMe power-on hours, and Ext4 superblock creation time / mount count / lifetime writes.
 
 ---
@@ -94,6 +114,18 @@ systemctl daemon-reload && systemctl enable --now diskquality-web.service
 ```
 
 Reverse proxy port `8765` with Nginx or Caddy. The server enforces strict privacy and security headers (`CSP`, `X-Robots-Tag: noindex, nofollow, noarchive`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `/robots.txt`, server-side IP masking & hostname stripping, and XSS-safe JSON serialization).
+
+When upgrading, keep the data directory and mounts in place. Update the server files, including `glass_export.py` and all of `web/`, then restart the service. Reports persist by default (`DQ_TTL_SECONDS=0`).
+
+Install `rsvg-convert` for online PNG cards and optionally `pngquant` for compression. Embedded images fall back to SVG when the renderer is unavailable.
+
+Render a saved JSON report from the project root with the following command.
+
+```bash
+python3 server.py --render-report report.json > report.html
+```
+
+To link a separate public gallery from a private snapshot, add `--public-card-base https://example.org/cards` before the `>` redirect. Host the relevant files there as `overview.png`, `fio.png`, `sustained.png`, `device.png`, `network.png` and `ip.png`. This option links existing files without uploading them.
 
 ---
 
